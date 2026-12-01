@@ -1,12 +1,12 @@
 #pragma once
+#include <atomic>
 
 // --- Driver Menu -----------------------------------------------------------
 // The touchscreen entry point for driver control (same idea and look as the
 // `debi` branch's menu, with only the tools this branch has).
 //
-// HOLD DPAD-LEFT when driver control starts to open it (or set
-// START_IN_DRIVER_MENU in main.cpp to always open it). With nothing held the
-// robot just drives.
+// Tap DRIVER MENU on the Brain dashboard during driver control. Holding
+// DPAD-LEFT at startup or setting START_IN_DRIVER_MENU also opens it.
 //
 //   [ DRIVE ] [ PID TUNING ] [ PATH PLANNER ]
 //   [ TEST MOTORS ] [ LIFT TUNER ] [ INTAKE TUNER ]
@@ -32,7 +32,7 @@ void driverMenuControl();
 
 // True while the menu (or one of the tools it launched) owns the brain screen;
 // the dashboard task must not draw while this is set.
-extern bool driverMenuActive;
+extern std::atomic<bool> driverMenuActive;
 
 // For the tools launched from the menu: call once per loop tick. Returns true
 // (once) when the driver has held the top-right corner of the screen, which

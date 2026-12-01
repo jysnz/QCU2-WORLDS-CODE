@@ -9,7 +9,7 @@ driver control starts to open the driver menu, then tap LIFT TUNER).
 Needs pyserial (pip install pyserial). Close `pros terminal` first -- only one
 program can hold the brain's serial port.
 
-WHAT YOU CAN SET (five tabs)
+WHAT YOU CAN SET (three tabs)
     Start & limits      START POSITION: the angle the lift is assumed to be at when
                         driver control starts. FORWARD LIMIT: how far X may drive it.
     Combos              Your library of named combos -- add as many as you like and
@@ -17,27 +17,26 @@ WHAT YOU CAN SET (five tabs)
                         motor or piston (left/right drive, intake, lift, claw arm,
                         claw piston, lift-arm orientation). Each
                         combo is saved into the code as a function, e.g. combo_Score(async), and so is every level, e.g. level_High(async).
-    Scoring levels      Named lift heights; each one plays a combo of your choice once
-                        the lift gets there (UP / LEFT on the controller step through
-                        the levels).
-    Angle functions     "When the lift passes ANGLE going up / down / either, play this
-                        COMBO (or one step)". Optionally tied to a controller button:
-                        HOLD = only while it is held, TAP = tap it to arm, then it fires
-                        once when the lift gets there. A combo that moves the lift (e.g.
-                        lift BACKWARD) wins over a held R1.
-    Intake              "When intake button L1 / L2 is pressed (or released), play this
-                        COMBO." The intake keeps spinning as usual. Open INTAKE TUNER in the
-                        robot's driver menu to try it.
+                        RECORD FROM CONTROLLER (with LIFT TUNER open on the robot): work the lift (R1/R2),
+                        claw arm (X/A), intake (L1/L2) and pistons (B / RIGHT), then press DONE: what you
+                        did becomes a new combo. START AGAIN throws the attempt away and records afresh.
+                        Driving is not recorded.
+    Scoring levels      Named lift heights, each with a SCORING position and an optional DROP
+                        position (for autonomous). Add the steps that run when the lift gets to
+                        either one right there. In the code: level_High(async) goes to the
+                        scoring position, drop_High(async) to the drop position.
 
 THE WORKFLOW
     1. Move the lift (jog buttons, click the gauge, or X / B in the on-robot tuner) and
        press "Use live" next to a number to capture the lift's real angle.
     2. Build combos, pick them for levels. Test buttons run them on the robot.
-    3. APPLY TO ROBOT  (Ctrl+Enter) sends everything to the brain to try it.
-    4. SAVE  (Ctrl+S) applies it, stores it on the brain's SD card AND writes it into
-       the code (src/lift_tuning.cpp + include/lift_tuning.hpp: defaults plus one
-       function per combo). Rebuild and upload afterwards.
-    STOP (Esc) halts the lift and every running step. Ctrl+1..4 switch tabs.
+    Every change is written into the code by itself a moment after you make it (src/lift_tuning.cpp
+    + include/lift_tuning.hpp: defaults plus one function per combo). Rebuild and upload to put it
+    on the robot.
+    3. APPLY TO ROBOT  (Ctrl+Enter) sends everything to the brain to try it without uploading.
+    4. SAVE  (Ctrl+S) writes the code right away and sends it to the robot too. No SD card.
+    SET LIFT TO 0 (under the live angle) calls the lift's present position 0. Nothing moves.
+    STOP (Esc) halts the lift and every running step. Ctrl+1..3 switch tabs.
 
 Wire format: see the top of src/lift_tuning.cpp.
 """
@@ -111,7 +110,7 @@ UI_FONT, MONO_FONT, ICON_FONT = "Segoe UI", "Consolas", None
 ICONS = {"add": "", "delete": "", "copy": "", "play": "", "stop": "",
          "save": "", "refresh": "", "up": "", "down": "",
          "download": "", "upload": "", "go": ""}
-MAX_COMBOS, MAX_LEVELS, MAX_COMBO_STEPS, MAX_ACTIONS = 8, 8, 6, 8
+MAX_COMBOS, MAX_LEVELS, MAX_COMBO_STEPS, MAX_ACTIONS = 16, 8, 16, 8
 
 
 def S(n):
@@ -135,6 +134,8 @@ WHENS = ["Going up", "Going down", "Either way"]
 BUTTONS = ["Any (no button)", "R1", "R2", "L1", "L2", "Up", "Down", "Left", "Right", "X", "B", "Y", "A"]  # index == LiftButton
 BTN_MODES = ["Hold", "Tap"]
 SINGLE_STEP = "A single step (set below)"
+RUN_MODES = ["For time (ms)", "To angle", "Continuous", "Until stalls"]   # index == LiftRunMode
+RUN_TIME, RUN_ANGLE, RUN_CONTINUOUS, RUN_STALL = range(4)
 INTAKE_BUTTONS = [("L1 (intake)", 3), ("L2 (outtake)", 4)]   # (label, LiftButton)
 INTAKE_WHEN = ["Pressed", "Released"]                          # index == LiftTrigger
 MAX_INTAKE = 4
@@ -153,7 +154,7 @@ def cmd_name(dev, cmd):
 
 
 def new_step(**kw):
-    s = {"delay": 0, "dev": 4, "cmd": 0, "speed": 100, "dur": 500}
+    s = {"delay": 0, "dev": 4, "cmd": 0, "speed": 100, "dur": 500, "mode": RUN_TIME, "angle": 0, "async": 0}
     s.update(kw)
     return s
 
@@ -166,6 +167,15 @@ def new_action(angle=0.0, when=0, step=None, combo=-1, button=0, mode=0):
 
 def normalize_model(m):
     """Fills in the fields that settings saved by an older version do not have."""
+    # Angle and intake functions have no screen any more. Dropped, so none can run on the robot unseen.
+    m["actions"], m["intake"] = [], []
+    for lv in m.get("levels", []):
+        lv.setdefault("drop", -1.0)       # below 0 = no drop position
+        lv.setdefault("dropCombo", -1)
+    for s in [s for c in m.get("combos", []) for s in c["steps"]] + [a["step"] for a in m.get("actions", [])]:
+        s.setdefault("mode", RUN_TIME)
+        s.setdefault("angle", 0)
+        s.setdefault("async", 0)
     for a in m.get("actions", []):
         a.setdefault("combo", -1)
         a.setdefault("button", 0)
@@ -183,10 +193,13 @@ def new_intake(button=3, trigger=0, combo=-1):
     return {"button": button, "trigger": trigger, "combo": combo}
 
 
+def new_level(name, angle, combo=-1, drop=-1.0, drop_combo=-1):
+    return {"name": name, "angle": angle, "combo": combo, "drop": drop, "dropCombo": drop_combo}
+
+
 def default_model():
     return {"startEnabled": False, "start": 0.0, "limit": 743.2, "combos": [],
-            "levels": [{"name": n, "angle": a, "combo": -1}
-                       for n, a in (("Low", 150.0), ("Mid", 400.0), ("High", 700.0))],
+            "levels": [new_level(n, a) for n, a in (("Low", 150.0), ("Mid", 400.0), ("High", 700.0))],
             "actions": []}
 
 
@@ -207,23 +220,33 @@ def sample_model():
                     new_step(dev=3, cmd=1, speed=200, dur=600),
                     new_step(dev=2, cmd=1, speed=200, dur=800)]}],
             "levels": [
-                {"name": "Ground", "angle": 0.0, "combo": 0},
-                {"name": "Low", "angle": 180.0, "combo": 1},
-                {"name": "Mid", "angle": 420.0, "combo": 2},
-                {"name": "High", "angle": 700.0, "combo": -1}],
-            "actions": [
-                new_action(300.0, 0, new_step(dev=6, cmd=3)),
-                new_action(200.0, 1, new_step(dev=6, cmd=4)),
-                new_action(650.0, 0, combo=3, button=1, mode=0)],
-            "intake": [new_intake(3, 0, 1)]}
+                new_level("Ground", 0.0, 0),
+                new_level("Low", 180.0, 1, 120.0, 0),
+                new_level("Mid", 420.0, 2, 330.0, 0),
+                new_level("High", 700.0)],
+            "actions": [], "intake": []}
+
+
+def run_mode(s):
+    """The step's run mode; pistons and Stop have none, so they count as a timed step."""
+    return RUN_TIME if is_piston(s["dev"]) or s["cmd"] == 2 else s.get("mode", RUN_TIME)
 
 
 def step_summary(s, with_delay=True):
     what = f"{DEVICES[s['dev']]}: {cmd_name(s['dev'], s['cmd'])}"
-    if not is_piston(s["dev"]) and s["cmd"] != 2:
+    if run_mode(s) == RUN_ANGLE:
+        what = f"{DEVICES[s['dev']]}: to {s['angle']}° at {s['speed']} rpm"
+    elif run_mode(s) == RUN_STALL:
+        what += f" {s['speed']} rpm until it stalls"
+    elif run_mode(s) == RUN_CONTINUOUS:
+        what += f" {s['speed']} rpm, continuous"
+    elif not is_piston(s["dev"]) and s["cmd"] != 2:
         what += f" {s['speed']} rpm for {s['dur']} ms"
     if with_delay:
-        what = (f"+{s['delay']} ms  " if s["delay"] else "now  ") + what
+        if s.get("async"):
+            what += "  [async]"
+        if s["delay"]:
+            what = f"Pause {s['delay']} ms, then  " + what
     return what
 
 
@@ -273,9 +296,11 @@ def model_to_commands(m):
     for c in m["combos"]:
         out.append(f"LT COMBO {clean_name(c['name'])}")
         for s in c["steps"]:
-            out.append(f"LT STEP {s['delay']} {s['dev']} {s['cmd']} {s['speed']} {s['dur']}")
+            out.append(f"LT STEP {s['delay']} {s['dev']} {s['cmd']} {s['speed']} {s['dur']} "
+                       f"{s.get('mode', 0)} {s.get('angle', 0)} {s.get('async', 0)}")
     for lv in m["levels"]:
-        out.append(f"LT LEVEL {lv['angle']:.2f} {clean_name(lv['name'])} {lv['combo']}")
+        out.append(f"LT LEVEL {lv['angle']:.2f} {clean_name(lv['name'])} {lv['combo']} "
+                   f"{lv.get('drop', -1):.2f} {lv.get('dropCombo', -1)}")
     for a in m["actions"]:
         s = a["step"]
         out.append(f"LT ACT {a['angle']:.2f} {a['when']} {s['dev']} {s['cmd']} {s['speed']} {s['dur']} "
@@ -284,6 +309,18 @@ def model_to_commands(m):
         out.append(f"LT INTK {f['button']} {f['trigger']} {f['combo']}")
     out.append("LT APPLY")
     return out
+
+
+STEP_FIELDS = 8   # delay, dev, cmd, speed, dur, mode, angle, async
+
+
+def program_age(line):
+    """What an 'LTC|' line says about the robot's program: True = too old to wait between steps,
+    False = current, None = it has no combo steps, so it cannot be told."""
+    parts = line.rstrip("\r\n").split("|")
+    steps = [st for cb in parts[2].split(";") if ":" in cb for st in cb.split(":", 1)[1].split("/") if st] \
+        if len(parts) > 2 else []
+    return any(len(st.split(",")) < STEP_FIELDS for st in steps) if steps else None
 
 
 def parse_ltc(line):
@@ -297,19 +334,20 @@ def parse_ltc(line):
             name, steps = cb.split(":", 1)
             sl = []
             for st in filter(None, steps.split("/")):
-                d, dev, cmd, sp, du = (int(float(v)) for v in st.split(","))
-                sl.append({"delay": d, "dev": dev, "cmd": cmd, "speed": sp, "dur": du})
+                d, dev, cmd, sp, du, *run = (int(float(v)) for v in st.split(","))   # older robots: no mode, angle
+                sl.append(new_step(delay=d, dev=dev, cmd=cmd, speed=sp, dur=du,
+                                   **dict(zip(("mode", "angle", "async"), run))))
             m["combos"].append({"name": name, "steps": sl})
         for lv in filter(None, parts[3].split(";")):
-            name, angle, combo = lv.split(":")
-            m["levels"].append({"name": name, "angle": float(angle), "combo": int(combo)})
+            name, angle, combo, *drop = lv.split(":")   # older robots send no drop fields
+            m["levels"].append(new_level(name, float(angle), int(combo),
+                                         float(drop[0]) if drop else -1.0, int(drop[1]) if len(drop) > 1 else -1))
         for ac in filter(None, parts[4].split(";")):
             v = ac.split(",")
             ang, when, d, dev, cmd, sp, du = v[:7]
             combo, button, mode = (int(x) for x in v[7:10]) if len(v) >= 10 else (-1, 0, 0)
             m["actions"].append({"angle": float(ang), "when": int(when),
-                                 "step": {"delay": int(d), "dev": int(dev), "cmd": int(cmd),
-                                          "speed": int(sp), "dur": int(du)},
+                                 "step": new_step(delay=int(d), dev=int(dev), cmd=int(cmd), speed=int(sp), dur=int(du)),
                                  "combo": combo, "button": button, "mode": mode})
         if len(parts) > 5:   # robots older than the intake tuner do not send this section
             for ik in filter(None, parts[5].split(";")):
@@ -324,9 +362,21 @@ def parse_ltl(line):
     try:
         v = line.rstrip("\r\n").split("|")[1].split(",")
         return {"live": float(v[0]), "moving": v[1] == "1", "sel": int(v[2]), "level": int(v[3]),
-                "combo": v[4] == "1", "saved": int(v[5])}
+                "combo": v[4] == "1", "saved": int(v[5]),
+                "angles": [float(x) for x in v[6:]]}   # per motor, index == device; empty from older robots
     except (ValueError, IndexError):
         return None
+
+
+def step_cpp(s):
+    """A LiftStep initialiser."""
+    return (f"{{{s['delay']}, {s['dev']}, {s['cmd']}, {s['speed']}, {s['dur']}, "
+            f"{s.get('mode', 0)}, {s.get('angle', 0)}, {s.get('async', 0)}}}")
+
+
+def same_settings(a, b):
+    """Equal as far as the robot is concerned (angles go over the wire with two decimals)."""
+    return model_to_commands(a) == model_to_commands(b)
 
 
 def code_block(m):
@@ -335,11 +385,12 @@ def code_block(m):
          f"    t.startPosition = {m['start']:.1f};", f"    t.forwardLimit = {m['limit']:.1f};",
          f"    t.comboCount = {len(m['combos'])};"]
     for i, c in enumerate(m["combos"]):
-        steps = ", ".join(f"{{{s['delay']}, {s['dev']}, {s['cmd']}, {s['speed']}, {s['dur']}}}" for s in c["steps"])
+        steps = ", ".join(step_cpp(s) for s in c["steps"])
         L.append(f"    t.combos[{i}] = {{\"{clean_name(c['name'])}\", {len(c['steps'])}, {{{steps}}}}};")
     L.append(f"    t.levelCount = {len(m['levels'])};")
     for i, lv in enumerate(m["levels"]):
-        L.append(f"    t.levels[{i}] = {{\"{clean_name(lv['name'])}\", {lv['angle']:.1f}, {lv['combo']}}};")
+        L.append(f"    t.levels[{i}] = {{\"{clean_name(lv['name'])}\", {lv['angle']:.1f}, {lv['combo']}, "
+                 f"{lv.get('drop', -1):.1f}, {lv.get('dropCombo', -1)}}};")
     L.append(f"    t.actionCount = {len(m['actions'])};")
     for i, a in enumerate(m["actions"]):
         s = a["step"]
@@ -352,6 +403,11 @@ def code_block(m):
     return "\n".join(L) + "\n"
 
 
+def drop_idents(m):
+    """Function name per level's drop position: drop_<Name>, in the same order as the levels."""
+    return _idents([lv["name"] for lv in m["levels"]], "drop")
+
+
 def combo_functions(m):
     """One C++ function per combo and per level, e.g. combo_Score(bool async) / level_High(bool async).
     async = false waits until it is done (use in autonomous()); async = true starts it and returns."""
@@ -361,19 +417,24 @@ def combo_functions(m):
         if c["steps"]:
             L.append("    static const LiftStep steps[] = {")
             for s in c["steps"]:
-                L.append(f"        {{{s['delay']}, {s['dev']}, {s['cmd']}, {s['speed']}, {s['dur']}}},  // {step_summary(s)}")
+                L.append(f"        {step_cpp(s)},  // {step_summary(s)}")
             L.append("    };")
             L.append(f"    liftPlayCombo(steps, {len(c['steps'])}, async);")
         L.append("}")
         L.append("")
     for i, fn in enumerate(level_idents(m)):
         L.append(f"void {fn}(bool async) {{ liftGoToLevel({i}, async); }}")
+    for i, (lv, fn) in enumerate(zip(m["levels"], drop_idents(m))):
+        if lv.get("drop", -1) >= 0:
+            L.append(f"void {fn}(bool async) {{ liftDropAtLevel({i}, async); }}")
     return "\n".join(L) + ("\n" if L else "")
 
 
 def combo_decls(m):
     return ("".join(f"void {fn}(bool async = false);  // {c['name']}\n" for c, fn in zip(m["combos"], combo_idents(m))) +
-            "".join(f"void {fn}(bool async = false);  // level {lv['name']}\n" for lv, fn in zip(m["levels"], level_idents(m))))
+            "".join(f"void {fn}(bool async = false);  // level {lv['name']}\n" for lv, fn in zip(m["levels"], level_idents(m))) +
+            "".join(f"void {fn}(bool async = false);  // level {lv['name']}, drop position\n"
+                    for lv, fn in zip(m["levels"], drop_idents(m)) if lv.get("drop", -1) >= 0))
 
 
 def replace_region(text, begin, end, body, nl, indent=""):
@@ -381,6 +442,94 @@ def replace_region(text, begin, end, body, nl, indent=""):
     if a < 0 or b < a:
         raise ValueError(f"{begin} / {end} not found")
     return text[:a + len(begin)] + nl + body.replace("\n", nl) + indent + text[b:]
+
+
+# -- recording the controller -------------------------------------------------
+# While recording, the robot sends one LTR line at the start, one on every button or piston change,
+# and a last one with recording = 0 (see the top of src/lift_tuning.cpp).
+REC_BTN = {"R1": 1, "R2": 2, "X": 4, "A": 8, "L1": 16, "L2": 32}
+# (device, forward button, backward button). With both held the first wins, as it does on the robot.
+REC_LANES = ((DEVICES.index("Lift"), "R1", "R2"), (DEVICES.index("Claw arm"), "X", "A"),
+             (DEVICES.index("Intake"), "L1", "L2"))
+REC_ANGLE_KEY = {DEVICES.index("Lift"): "lift", DEVICES.index("Claw arm"): "claw"}   # replayed as "to angle"
+REC_RPM = {DEVICES.index("Lift"): 200, DEVICES.index("Claw arm"): 100, DEVICES.index("Intake"): 200}  # hand speeds
+REC_PISTONS = ((DEVICES.index("Claw piston"), "clawp"), (DEVICES.index("Lift-arm orientation"), "orient"))
+REC_MIN_DEG = 3        # a tap that moved a motor less than this is left out
+REC_NUDGE_MS = 400     # taps on the same button closer together than this are one movement
+REC_NO_PAUSE_MS = 100  # shorter gaps than this are just reaction time, not a pause
+
+
+def parse_ltr(line):
+    """'LTR|seq,ms,recording,buttons,lift,claw,clawPiston,orient' -> sample, or None."""
+    try:
+        v = line.rstrip("\r\n").split("|")[1].split(",")
+        if len(v) != 8:
+            return None
+        return {"seq": int(v[0]), "ms": int(v[1]), "rec": v[2] == "1", "buttons": int(v[3]),
+                "lift": float(v[4]), "claw": float(v[5]), "clawp": int(v[6]), "orient": int(v[7])}
+    except (ValueError, IndexError, OverflowError):
+        return None
+
+
+def record_to_steps(samples):
+    """What the driver did -> (combo steps, how many did not fit). Lift and claw arm movements become
+    "to angle" steps, intake runs become timed steps, piston changes become Extend / Retract. Steps that
+    overlapped are made async, and the gaps between them become pauses."""
+    moves = []                        # {dev, dir, t0, t1, a0, a1}
+    for dev, fwd, back in REC_LANES:
+        lane, run = [], None
+        for n, s in enumerate(samples):
+            way = 1 if s["buttons"] & REC_BTN[fwd] else -1 if s["buttons"] & REC_BTN[back] else 0
+            if n == len(samples) - 1:
+                way = 0               # whatever is still held ends with the recording
+            if run and way != run["dir"]:
+                run["t1"], run["a1"] = s["ms"], s.get(REC_ANGLE_KEY.get(dev), 0)
+                lane.append(run)
+                run = None
+            if way and not run:
+                run = {"dev": dev, "dir": way, "t0": s["ms"], "a0": s.get(REC_ANGLE_KEY.get(dev), 0)}
+        moves += lane
+    for dev, key in REC_PISTONS:
+        for before, s in zip(samples, samples[1:]):
+            if s[key] != before[key]:
+                moves.append({"dev": dev, "dir": 1 if s[key] else -1, "t0": s["ms"], "t1": s["ms"]})
+    moves.sort(key=lambda m: m["t0"])
+
+    merged = []
+    for m in moves:
+        last = merged[-1] if merged else None
+        if (last and m["dev"] in REC_ANGLE_KEY and last["dev"] == m["dev"] and last["dir"] == m["dir"]
+                and m["t0"] - last["t1"] <= REC_NUDGE_MS):
+            last["t1"], last["a1"] = m["t1"], m["a1"]
+        else:
+            merged.append(dict(m))
+    moves = [m for m in merged if m["dev"] not in REC_ANGLE_KEY or abs(m["a1"] - m["a0"]) >= REC_MIN_DEG]
+
+    steps = []
+    for i, m in enumerate(moves):
+        dev = m["dev"]
+        if is_piston(dev):
+            s = new_step(dev=dev, cmd=3 if m["dir"] > 0 else 4)
+        else:
+            s = new_step(dev=dev, cmd=0 if m["dir"] > 0 else 1, speed=REC_RPM[dev])
+            if dev in REC_ANGLE_KEY:
+                angle = int(round(m["a1"]))
+                s.update(mode=RUN_ANGLE, cmd=0, angle=max(0, angle) if DEVICES[dev] == "Lift" else angle)
+            else:
+                s["dur"] = max(50, min(10000, int(round(m["t1"] - m["t0"], -1))))
+            # the next movement began while this one was still going: they run together
+            if i + 1 < len(moves) and moves[i + 1]["t0"] < m["t1"]:
+                s["async"] = 1
+        if i:
+            prev = moves[i - 1]
+            gap = m["t0"] - (prev["t0"] if steps[-1]["async"] else prev["t1"])
+            s["delay"] = 0 if gap < REC_NO_PAUSE_MS else min(MAX_PAUSE_MS, int(round(gap, -1)))
+        steps.append(s)
+    left_out = max(0, len(steps) - MAX_COMBO_STEPS)
+    steps = steps[:MAX_COMBO_STEPS]
+    if steps:
+        steps[-1]["async"] = 0
+    return steps, left_out
 
 
 # -- links --------------------------------------------------------------------
@@ -487,7 +636,7 @@ class SerialLink:
                 self.dead = True
                 return
             for line in stream.feed(raw) if raw else []:
-                if line.startswith(("LTL|", "LTC|")):
+                if line.startswith(("LTL|", "LTC|", "LTR|")):
                     self.lines.put(line)
 
     def _write(self):
@@ -526,7 +675,18 @@ class FakeLink:
         self.lines = queue.Queue()
         self.dead = False
         self.t_state = self.t_cfg = 0.0
-        self.saved = 0
+        self.rec_t0, self.rec_seq, self.rec_todo, self.rec_last = None, 0, [], None
+
+    # a pretend driver: (seconds, buttons, lift, claw arm, claw piston, orientation)
+    DEMO_MOVES = ((0.0, 0, 0, 45, 0, 0), (0.5, 1, 0, 45, 0, 0), (1.6, 0, 420, 45, 0, 0),
+                  (2.0, 4, 420, 45, 0, 0), (2.8, 0, 420, 190, 0, 0), (3.2, 0, 420, 190, 1, 0),
+                  (3.8, 32, 420, 190, 1, 0), (4.6, 0, 420, 190, 1, 0))
+
+    def _rec_line(self, recording, state):
+        t, buttons, lift, claw, clawp, orient = state
+        self.lines.put(f"LTR|{self.rec_seq},{int((time.time() - self.rec_t0) * 1000)},{int(recording)},{buttons},"
+                       f"{lift:.1f},{claw:.1f},{clawp},{orient}")
+        self.rec_seq += 1
 
     def send(self, lines):
         for l in lines:
@@ -546,17 +706,19 @@ class FakeLink:
             elif cmd == "COMBO" and pd is not None:
                 pd["combos"].append({"name": rest.split()[0], "steps": []})
             elif cmd == "STEP" and pd is not None and pd["combos"]:
-                d, dev, c, sp, du = map(int, rest.split())
-                pd["combos"][-1]["steps"].append({"delay": d, "dev": dev, "cmd": c, "speed": sp, "dur": du})
+                d, dev, c, sp, du, mode, angle, run_async = map(int, rest.split())
+                pd["combos"][-1]["steps"].append(new_step(delay=d, dev=dev, cmd=c, speed=sp, dur=du,
+                                                          mode=mode, angle=angle, **{"async": run_async}))
             elif cmd == "LEVEL" and pd is not None:
                 a, n, *c = rest.split()
-                pd["levels"].append({"name": n, "angle": float(a), "combo": int(c[0]) if c else -1})
+                pd["levels"].append(new_level(n, float(a), int(c[0]) if c else -1,
+                                              float(c[1]) if len(c) > 2 else -1.0, int(c[2]) if len(c) > 2 else -1))
             elif cmd == "ACT" and pd is not None:
                 v = rest.split()
                 a, w, dev, c, sp, du = v[:6]
                 ex = [int(x) for x in v[6:9]] if len(v) >= 9 else [-1, 0, 0]
-                pd["actions"].append({"angle": float(a), "when": int(w), "step": {
-                    "delay": 0, "dev": int(dev), "cmd": int(c), "speed": int(sp), "dur": int(du)},
+                pd["actions"].append({"angle": float(a), "when": int(w), "step": new_step(
+                    delay=0, dev=int(dev), cmd=int(c), speed=int(sp), dur=int(du)),
                     "combo": ex[0], "button": ex[1], "mode": ex[2]})
             elif cmd == "INTK" and pd is not None:
                 b, t, c = map(int, rest.split())
@@ -570,11 +732,19 @@ class FakeLink:
                 self.goal = self.live + float(rest)
             elif cmd == "STOP":
                 self.goal = None
-            elif cmd == "SAVE":
-                self.saved = 1
+            elif cmd == "ZERO":
+                self.live, self.goal = 0.0, None
+            elif cmd == "REC" and rest == "1":
+                self.rec_t0, self.rec_seq, self.rec_todo = time.time(), 0, list(self.DEMO_MOVES)
+            elif cmd == "REC" and self.rec_t0 is not None:
+                self._rec_line(False, self.rec_last)
+                self.rec_t0 = None
 
     def tick(self):
         now = time.time()
+        while self.rec_t0 is not None and self.rec_todo and now - self.rec_t0 >= self.rec_todo[0][0]:
+            self.rec_last = self.rec_todo.pop(0)
+            self._rec_line(True, self.rec_last)
         if self.goal is not None:
             d = self.goal - self.live
             self.live += max(-6.0, min(6.0, d))
@@ -582,13 +752,16 @@ class FakeLink:
                 self.goal = None
         if now - self.t_state > 0.15:
             self.t_state = now
-            self.lines.put(f"LTL|{self.live:.2f},{1 if self.goal is not None else 0},0,-1,0,{self.saved}")
+            self.lines.put(f"LTL|{self.live:.2f},{1 if self.goal is not None else 0},0,-1,0,0,"
+                           f"0.0,0.0,0.0,{self.live:.1f},45.0")   # the pretend claw arm sits at 45
         if now - self.t_cfg > 1.0:
             self.t_cfg = now
             m = self.model
             cb = ";".join(f"{c['name']}:" + "/".join(
-                f"{s['delay']},{s['dev']},{s['cmd']},{s['speed']},{s['dur']}" for s in c["steps"]) for c in m["combos"])
-            lv = ";".join(f"{l['name']}:{l['angle']:.2f}:{l['combo']}" for l in m["levels"])
+                f"{s['delay']},{s['dev']},{s['cmd']},{s['speed']},{s['dur']},{s['mode']},{s['angle']},{s['async']}"
+                for s in c["steps"]) for c in m["combos"])
+            lv = ";".join(f"{l['name']}:{l['angle']:.2f}:{l['combo']}:{l.get('drop', -1):.2f}:{l.get('dropCombo', -1)}"
+                          for l in m["levels"])
             ac = ";".join(f"{a['angle']:.2f},{a['when']},0,{a['step']['dev']},{a['step']['cmd']},"
                           f"{a['step']['speed']},{a['step']['dur']},{a.get('combo', -1)},{a.get('button', 0)},"
                           f"{a.get('mode', 0)}" for a in m["actions"])
@@ -960,6 +1133,12 @@ class ScrollPage(tk.Frame):
         self.body.bind("<Configure>", self._fit)
         self.canvas.bind("<Configure>", self._fit)
 
+    def refit_if_stale(self):
+        """The height the content needs can change without its size changing, which sends no event."""
+        if self.winfo_ismapped() and self.body.winfo_height() != max(self.canvas.winfo_height(),
+                                                                      self.body.winfo_reqheight()):
+            self._fit()
+
     def _fit(self, _e=None):
         cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
         h = max(ch, self.body.winfo_reqheight())
@@ -1111,6 +1290,22 @@ def nice_step(span, target=6):
     return 10 * mag
 
 
+MAX_PAUSE_MS = 20000
+
+
+def pause_rows(steps, tail=0):
+    """What a combo's table shows: ('pause', i) is the pause before step i, ('step', i) is step i.
+    ('pause', len(steps)) is a pause added after the last step, still waiting for a step to follow it."""
+    rows = []
+    for i, s in enumerate(steps):
+        if s["delay"]:
+            rows.append(("pause", i))
+        rows.append(("step", i))
+    if tail:
+        rows.append(("pause", len(steps)))
+    return rows
+
+
 class StepList(tk.Frame):
     """A table of steps with an editor underneath. kind='combo' (a step has a delay) or
     'action' (an angle function: has an angle and a direction)."""
@@ -1120,6 +1315,11 @@ class StepList(tk.Frame):
         super().__init__(parent, bg=bg)
         self.app, self.kind, self.on_change, self.on_test, self.live_angle = app, kind, on_change, on_test, live_angle
         self.items, self.locked = [], False
+        self.row_map = []           # table row -> ('step' | 'pause', step index)
+        self.before_add = None      # optional: returns False to refuse a new entry
+        self.locked_hint = "No combo selected. Press “New combo” on the left to make one."
+        self.locked_empty = "Select or create a combo first."
+        self.locked_warning = "Make a combo first: press “New combo” on the left, then add steps to it."
         self.combo_names, self.combo_labels = [], []
         self.noun = "function" if kind == "action" else "step"
         if kind == "combo":
@@ -1129,18 +1329,23 @@ class StepList(tk.Frame):
             cols = [("n", "#", 36, "w", False), ("when", "Trigger", 170, "w", False), ("btn", "Button", 96, "w", False),
                     ("what", "Then do", 300, "w", True)]
             empty = "No angle functions yet."
-        self.table = ListTable(self, cols, empty_text=empty, height=3 if kind == "combo" else 4,
+        self.table = ListTable(self, cols, empty_text=empty, height=5 if kind == "combo" else 4,
                                on_select=lambda i: (self.load_form(), self.update_state()))
         self.hint = Note(self, "")
 
         form = tk.Frame(self, bg=bg)
         self.v_angle = tk.StringVar(value="0")
         self.v_when = tk.StringVar(value=WHENS[0])
-        self.v_delay = tk.StringVar(value="0")
+        self.v_pause = tk.StringVar(value="500")
+        self.btnPause = None
         self.v_dev = tk.StringVar(value=DEVICES[4])
         self.v_cmd = tk.StringVar(value="Forward")
         self.v_speed = tk.StringVar(value="100")
         self.v_dur = tk.StringVar(value="500")
+        self.v_run = tk.StringVar(value=RUN_MODES[RUN_TIME])
+        self.v_target = tk.StringVar(value="0")
+        self.v_async = tk.BooleanVar(value=False)
+        self.chk_async = None
         self.v_button = tk.StringVar(value=BUTTONS[0])
         self.v_mode = tk.StringVar(value=BTN_MODES[0])
         self.v_do = tk.StringVar(value=SINGLE_STEP)
@@ -1174,8 +1379,6 @@ class StepList(tk.Frame):
             r_dev, r_par = 2, 2
         else:
             r_dev, r_par = 0, 1
-            c = cell(1, 0, "Starts after")
-            Field(c, self.v_delay, 6, unit="ms").pack(anchor="w")
         self.cb_dev = ttk.Combobox(cell(r_dev, 0, "Device"), textvariable=self.v_dev, values=DEVICES,
                                    state="readonly", width=20, style="App.TCombobox")
         self.cb_dev.pack(anchor="w")
@@ -1184,11 +1387,42 @@ class StepList(tk.Frame):
                                    width=9, style="App.TCombobox")
         self.cb_cmd.pack(anchor="w")
         self.cb_cmd.bind("<<ComboboxSelected>>", lambda e: self.refresh_cmds())
-        speed_col, dur_col = (2, 3) if kind == "action" else (1, 2)
+        speed_col, dur_col = (2, 3) if kind == "action" else (0, 1)
         self.f_speed = Field(cell(r_par, speed_col, "Speed"), self.v_speed, 5, unit="rpm")
         self.f_speed.pack(anchor="w")
-        self.f_dur = Field(cell(r_par, dur_col, "Run for"), self.v_dur, 6, unit="ms")
+        self.cell_dur = cell(r_par, dur_col, "Run for")
+        self.f_dur = Field(self.cell_dur, self.v_dur, 6, unit="ms")
         self.f_dur.pack(anchor="w")
+        self.cb_run = self.cell_target = self.f_target = None
+        if kind == "combo":
+            self.cb_run = ttk.Combobox(cell(0, 2, "Run mode"), textvariable=self.v_run, values=RUN_MODES,
+                                       state="readonly", width=13, style="App.TCombobox")
+            self.cb_run.pack(anchor="w")
+            self.cb_run.bind("<<ComboboxSelected>>", lambda e: self.refresh_cmds())
+            Tooltip(self.cb_run, "For time: runs for “Run for”. To angle: moves to that angle and holds. Continuous: "
+                                 "runs until a Stop step. Until stalls: runs Forward or Backward until the motor stops "
+                                 "turning, then stops (gives up after 5 s).")
+            self.cell_target = cell(r_par, dur_col, "Go to angle")   # shares the spot with "Run for"
+            row = tk.Frame(self.cell_target, bg=bg)
+            row.pack(anchor="w")
+            self.f_target = Field(row, self.v_target, 6, unit="deg")
+            self.f_target.pack(side="left")
+            self.btnTargetLive = Btn(row, "Use live", self.use_live_target, compact=True,
+                                     tip="Copies the current angle of the motor chosen under Device into this box.")
+            self.btnTargetLive.pack(side="left", padx=(S(8), 0))
+            self.lblMotorLive = tk.Label(self.cell_target, text="", bg=bg, fg=C.muted, font=fnt(T["caption"]))
+            self.lblMotorLive.pack(anchor="w", pady=(S(3), 0))
+            self.chk_async = ttk.Checkbutton(form, text="Async: start the next step without waiting for this one to finish",
+                                             variable=self.v_async, style="App.TCheckbutton")
+            self.chk_async.grid(row=2, column=0, columnspan=3, sticky="w", pady=(0, S(8)))
+            pause = tk.Frame(form, bg=bg)
+            pause.grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, S(8)))
+            tk.Label(pause, text="Pause", bg=bg, fg=C.muted, font=fnt(T["caption"])).pack(side="left", padx=(0, S(8)))
+            Field(pause, self.v_pause, 6, unit="ms").pack(side="left")
+            self.btnPause = Btn(pause, "Add pause", self.add_pause, icon="add", compact=True,
+                                tip="Adds a pause after the selected step (or at the end of the list). Type how many "
+                                    "milliseconds first: 1000 = one second. To change a pause, click it in the list.")
+            self.btnPause.pack(side="left", padx=(S(8), 0))
         self.refresh_cmds()
 
         row = tk.Frame(self, bg=bg)
@@ -1221,6 +1455,78 @@ class StepList(tk.Frame):
         if self.app.has_live():
             self.v_angle.set(f"{self.live_angle():.1f}")
 
+    # -- pauses
+    def tail(self):
+        """The pause after the last step that has no step following it yet."""
+        return self.app.pending_pauses.get(id(self.items), 0) if self.kind == "combo" else 0
+
+    def set_tail(self, ms):
+        if ms:
+            self.app.pending_pauses[id(self.items)] = ms
+        else:
+            self.app.pending_pauses.pop(id(self.items), None)
+
+    def pause_at(self, i):
+        return self.items[i]["delay"] if i < len(self.items) else self.tail()
+
+    def set_pause(self, i, ms):
+        """Sets the pause before step i (i == number of steps: after the last one). 0 removes it."""
+        if i < len(self.items):
+            self.items[i]["delay"] = ms
+        else:
+            self.set_tail(ms)
+
+    def selected_row(self):
+        r = self.table.selected()
+        return self.row_map[r] if r is not None and r < len(self.row_map) else None
+
+    def selected_pause(self):
+        row = self.selected_row()
+        return row[1] if row and row[0] == "pause" else None
+
+    def add_pause(self):
+        if self.locked:
+            self.app.notify(self.locked_warning, "warning")
+            return
+        if not self.items:
+            self.app.notify("Add a step first, then add the pause after it.", "warning")
+            return
+        try:
+            ms = int(float(self.v_pause.get()))
+        except (ValueError, OverflowError):
+            ms = 0
+        if not 0 < ms <= MAX_PAUSE_MS:
+            self.app.notify(f"Type how long to pause: 1 to {MAX_PAUSE_MS} milliseconds (1000 = one second).", "warning")
+            return
+        at = self.selected_pause()             # a pause is selected: change it
+        if at is None:
+            i = self.selected()                # a step is selected: pause after it. Nothing: at the end
+            at = len(self.items) if i is None else i + 1
+        self.set_pause(at, ms)
+        self.redraw_row(("pause", at))
+        if at == len(self.items):
+            self.app.notify("Pause added at the end. Now add the step that comes after it.", "info")
+        self.on_change()
+
+    def redraw_row(self, want):
+        """Redraws and selects the row `want` (a row_map entry) if it is still there."""
+        self.table.set_rows(self._rows(), self.row_map.index(want) if want in self.row_map else None)
+        self.load_form()
+        self.update_state()
+
+    def use_live_target(self):
+        angle = self.app.motor_angle(DEVICES.index(self.v_dev.get()))
+        if angle is not None:
+            self.v_target.set(f"{angle:.0f}")
+
+    def show_motor_live(self):
+        """The line under "Go to angle": where the chosen motor is right now."""
+        dev = DEVICES.index(self.v_dev.get())
+        if not self.cb_run or is_piston(dev):
+            return
+        angle = self.app.motor_angle(dev, warn=False)
+        self.lblMotorLive.configure(text=f"{DEVICES[dev]} now: " + ("no reading" if angle is None else f"{angle:.1f}°"))
+
     def refresh_cmds(self):
         dev = DEVICES.index(self.v_dev.get())
         cmds = PISTON_CMDS if is_piston(dev) else MOTOR_CMDS
@@ -1237,10 +1543,25 @@ class StepList(tk.Frame):
             self.cb_mode.configure(state="readonly" if self.v_button.get() != BUTTONS[0] else "disabled")
         dev = DEVICES.index(self.v_dev.get())
         motor_params = not (is_piston(dev) or self.v_cmd.get() == "Stop")
-        for cb in (self.cb_dev, self.cb_cmd):
-            cb.configure(state="disabled" if use_combo else "readonly")
-        for f in (self.f_speed, self.f_dur):
-            f.set_state("normal" if (motor_params and not use_combo) else "disabled")
+        run = RUN_MODES.index(self.v_run.get()) if self.cb_run and motor_params else RUN_TIME
+        self.cb_dev.configure(state="disabled" if use_combo else "readonly")
+        # "To angle" needs no direction: the motor goes whichever way the angle is
+        self.cb_cmd.configure(state="disabled" if use_combo or run == RUN_ANGLE else "readonly")
+        self.f_speed.set_state("normal" if (motor_params and not use_combo) else "disabled")
+        self.f_dur.set_state("normal" if (motor_params and not use_combo and run == RUN_TIME) else "disabled")
+        if self.cb_run:
+            self.cb_run.configure(state="readonly" if motor_params else "disabled")
+            # pistons and Stop finish at once, and a continuous step never does: nothing to choose
+            self.chk_async.configure(state="normal" if motor_params and run != RUN_CONTINUOUS else "disabled")
+            self.f_target.set_state("normal" if run == RUN_ANGLE else "disabled")
+            self.btnTargetLive.configure(state="normal" if run == RUN_ANGLE else "disabled")
+            self.show_motor_live()
+            if run == RUN_ANGLE:
+                self.cell_dur.grid_remove()
+                self.cell_target.grid()
+            else:
+                self.cell_target.grid_remove()
+                self.cell_dur.grid()
 
     def set_combo_names(self, names):
         """The combos an angle function can play (kept in sync by the app)."""
@@ -1252,7 +1573,8 @@ class StepList(tk.Frame):
         if self.v_do.get() not in [SINGLE_STEP] + self.combo_labels:
             self.v_do.set(SINGLE_STEP)
         self.refresh_action_fields()
-        self.table.set_rows(self._rows(), self.selected())
+        row = self.table.selected()
+        self.table.set_rows(self._rows(), row)
 
     def read_form(self):
         dev = DEVICES.index(self.v_dev.get())
@@ -1260,7 +1582,15 @@ class StepList(tk.Frame):
         step = new_step(dev=dev, cmd=cmds[self.v_cmd.get()],
                         speed=int(max(1, min(200, num(self.v_speed, 100)))),
                         dur=int(max(50, min(10000, num(self.v_dur, 500)))),
-                        delay=int(max(0, min(20000, num(self.v_delay, 0)))) if self.kind == "combo" else 0)
+                        delay=0)   # pauses are added on their own, with "Add pause"
+        if self.kind == "combo" and not is_piston(dev) and step["cmd"] != 2:
+            step["mode"] = RUN_MODES.index(self.v_run.get())
+            if step["mode"] == RUN_ANGLE:
+                lowest = 0 if DEVICES[dev] == "Lift" else -100000     # the lift never goes below 0
+                step["angle"] = int(round(max(lowest, min(100000, num(self.v_target, 0)))))
+                step["cmd"] = 0
+            if step["mode"] != RUN_CONTINUOUS:
+                step["async"] = int(self.v_async.get())
         if self.kind == "action":
             button = BUTTONS.index(self.v_button.get())
             labels = [SINGLE_STEP] + self.combo_labels
@@ -1270,6 +1600,10 @@ class StepList(tk.Frame):
         return step
 
     def load_form(self):
+        pause = self.selected_pause()
+        if pause is not None:
+            self.v_pause.set(str(self.pause_at(pause)))
+            return
         i = self.selected()
         if i is None:
             return
@@ -1282,22 +1616,30 @@ class StepList(tk.Frame):
             self.v_mode.set(BTN_MODES[it.get("mode", 0)])
             ci = it.get("combo", -1)
             self.v_do.set(self.combo_labels[ci] if 0 <= ci < len(self.combo_labels) else SINGLE_STEP)
-        else:
-            self.v_delay.set(str(step["delay"]))
         self.v_dev.set(DEVICES[step["dev"]])
         self.refresh_cmds()
         self.v_cmd.set(cmd_name(step["dev"], step["cmd"]))
         self.v_speed.set(str(step["speed"]))
         self.v_dur.set(str(step["dur"]))
+        self.v_run.set(RUN_MODES[step.get("mode", RUN_TIME)])
+        self.v_target.set(str(step.get("angle", 0)))
+        self.v_async.set(bool(step.get("async", 0)))
         self.refresh_cmds()
 
     def update_state(self):
-        i = self.selected()
-        for b in (self.btnUpdate, self.btnRemove, self.btnUp, self.btnDown, self.btnTest):
+        i, pause = self.selected(), self.selected_pause()
+        for b in (self.btnUpdate, self.btnUp, self.btnDown, self.btnTest):
             b.configure(state="normal" if i is not None else "disabled")
+        self.btnRemove.configure(state="normal" if i is not None or pause is not None else "disabled")
+        if self.btnPause:
+            self.btnPause.configure(text="Update pause" if pause is not None else "Add pause")
+        self.table.set_empty_text(self.locked_empty if self.locked else
+                                  ("No angle functions yet." if self.kind == "action" else "No steps yet."))
         if self.locked:
-            self.hint.configure(text="No combo selected. Press “New combo” on the left to make one.")
-            self.table.set_empty_text("Select or create a combo first.")
+            self.hint.configure(text=self.locked_hint)
+        elif pause is not None:
+            self.hint.configure(text="Editing a pause. Change the milliseconds, then press “Update pause”." +
+                                     ("" if pause < len(self.items) else " It needs a step after it."))
         elif not self.items:
             self.hint.configure(text=f"No {self.noun}s yet. Fill in the fields below, then press “Add {self.noun}”.")
         elif i is None:
@@ -1306,60 +1648,91 @@ class StepList(tk.Frame):
             self.hint.configure(text=f"Editing {self.noun} {i + 1}. Change the fields, then press “Update {self.noun}”.")
 
     def selected(self):
-        return self.table.selected()
+        """The index of the selected step, or None (also when a pause is selected)."""
+        row = self.selected_row()
+        return row[1] if row and row[0] == "step" else None
 
     def set_items(self, items, keep=None):
         self.items = items
         self.redraw(keep)
 
     def _rows(self):
+        """The table's rows; also fills row_map, which says what each row is."""
+        if self.kind == "action":
+            self.row_map = [("step", i) for i in range(len(self.items))]
+            return [(i + 1, f"{WHENS[it['when']]} at {it['angle']:.1f}°", button_summary(it),
+                     action_summary(it, self.combo_names)) for i, it in enumerate(self.items)]
+        self.row_map = pause_rows(self.items, self.tail())
         rows = []
-        for i, it in enumerate(self.items):
-            if self.kind == "action":
-                rows.append((i + 1, f"{WHENS[it['when']]} at {it['angle']:.1f}°", button_summary(it),
-                             action_summary(it, self.combo_names)))
+        for kind, i in self.row_map:
+            if kind == "step":
+                rows.append((i + 1, step_summary(self.items[i], False) +
+                             ("  [async]" if self.items[i].get("async") else "")))
             else:
-                rows.append((i + 1, step_summary(it)))
+                waiting = "" if i < len(self.items) else "  (add the step that comes after it)"
+                rows.append(("", f"⏸  Pause {self.pause_at(i)} ms{waiting}"))
         return rows
 
     def redraw(self, keep=None):
+        """keep: the index of the step to leave selected."""
         rows = self._rows()
-        has_keep = keep is not None and 0 <= keep < len(rows)
-        self.table.set_rows(rows, keep if has_keep else None)
-        if has_keep:
+        row = self.row_map.index(("step", keep)) if ("step", keep) in self.row_map else None
+        self.table.set_rows(rows, row)
+        if row is not None:
             self.load_form()
         self.update_state()
 
     def add(self):
         if self.locked:
-            self.app.notify("Make a combo first: press “New combo” on the left, then add steps to it.", "warning")
+            self.app.notify(self.locked_warning, "warning")
+            return
+        if self.before_add and not self.before_add():
             return
         limit = MAX_ACTIONS if self.kind == "action" else MAX_COMBO_STEPS
         if len(self.items) >= limit:
             self.app.notify(f"At most {limit} entries fit in the robot's memory.", "warning")
             return
-        self.items.append(self.read_form())
+        item = self.read_form()
+        if self.kind == "combo":
+            item["delay"] = self.tail()      # the pause waiting for a step goes before this one
+            self.set_tail(0)
+        self.items.append(item)
         self.redraw(len(self.items) - 1)
         self.on_change()
 
     def update_sel(self):
         i = self.selected()
         if i is not None:
-            self.items[i] = self.read_form()
+            item = self.read_form()
+            if self.kind == "combo":
+                item["delay"] = self.items[i]["delay"]   # its pause stays
+            self.items[i] = item
             self.redraw(i)
             self.on_change()
 
     def remove(self):
+        pause = self.selected_pause()
+        if pause is not None:
+            self.set_pause(pause, 0)
+            self.redraw()
+            self.on_change()
+            return
         i = self.selected()
         if i is not None:
-            del self.items[i]
+            gone = self.items.pop(i)
+            if self.kind == "combo" and gone["delay"]:
+                # the pauses either side of the removed step become one
+                self.set_pause(i, min(MAX_PAUSE_MS, gone["delay"] + self.pause_at(i)))
             self.redraw(min(i, len(self.items) - 1))
             self.on_change()
 
     def move(self, d):
         i = self.selected()
         if i is not None and 0 <= i + d < len(self.items):
-            self.items[i], self.items[i + d] = self.items[i + d], self.items[i]
+            a, b = self.items[i], self.items[i + d]
+            if self.kind == "combo":            # steps swap; the pauses stay where they are in the list
+                a["delay"], b["delay"] = b["delay"], a["delay"]
+            self.items[i], self.items[i + d] = b, a
             self.redraw(i + d)
             self.on_change()
 
@@ -1371,152 +1744,171 @@ class StepList(tk.Frame):
         self.on_test(i)
 
 
-class IntakePanel(tk.Frame):
-    """Intake button functions: play a combo when an intake button is pressed or released."""
+class LevelPosition(tk.Frame):
+    """The scoring or the drop position of the selected level: its angle, and the steps that run when the
+    lift gets there. The steps are a combo; adding a first step to a position without one makes it."""
 
-    def __init__(self, parent, app, on_change):
+    def __init__(self, parent, app, drop):
         bg = parent.cget("bg")
         super().__init__(parent, bg=bg)
-        self.app, self.on_change = app, on_change
-        self.items, self.combo_names, self.combo_labels = [], [], []
-        cols = [("n", "#", 36, "w", False), ("btn", "Button", 150, "w", False), ("when", "When", 110, "w", False),
-                ("plays", "Plays", 300, "w", True)]
-        self.table = ListTable(self, cols, empty_text="No intake functions yet.", height=4,
-                               on_select=lambda i: (self.load_form(), self.update_state()))
-        self.hint = Note(self, "")
-        form = tk.Frame(self, bg=bg)
-        self.v_btn = tk.StringVar(value=INTAKE_BUTTONS[0][0])
-        self.v_when = tk.StringVar(value=INTAKE_WHEN[0])
-        self.v_combo = tk.StringVar()
+        self.app, self.drop = app, drop
+        self.angle_key, self.combo_key = ("drop", "dropCombo") if drop else ("angle", "combo")
+        self.what = "drop" if drop else "scoring"
+        self.v_on = tk.BooleanVar(value=not drop)
+        self.v_angle, self.v_combo = tk.StringVar(), tk.StringVar()
 
-        def cell(c, title):
-            f = tk.Frame(form, bg=bg)
-            f.grid(row=0, column=c, sticky="nw", padx=(0, S(16)), pady=(0, S(8)))
-            tk.Label(f, text=title, bg=bg, fg=C.muted, font=fnt(T["caption"])).pack(anchor="w", pady=(0, S(3)))
-            return f
-
-        ttk.Combobox(cell(0, "Button"), textvariable=self.v_btn, values=[b[0] for b in INTAKE_BUTTONS],
-                     state="readonly", width=16, style="App.TCombobox").pack(anchor="w")
-        ttk.Combobox(cell(1, "When"), textvariable=self.v_when, values=INTAKE_WHEN, state="readonly", width=10,
-                     style="App.TCombobox").pack(anchor="w")
-        self.cb_combo = ttk.Combobox(cell(2, "Play combo"), textvariable=self.v_combo, state="readonly", width=26,
-                                     style="App.TCombobox")
-        self.cb_combo.pack(anchor="w")
-
+        if drop:
+            ttk.Checkbutton(self, text="This level has a drop position", variable=self.v_on, command=self.toggle,
+                            style="App.TCheckbutton").pack(anchor="w")
+            Note(self, "The claw opens automatically when the lift arrives, before the steps below run.",
+                 size=T["caption"]).pack(fill="x", pady=(S(2), S(8)))
         row = tk.Frame(self, bg=bg)
-        Btn(row, "Add function", self.add, icon="add", compact=True,
-            tip="Adds the fields above as a NEW intake function.").pack(side="left")
-        self.btnUpdate = Btn(row, "Update function", self.update_sel, compact=True,
-                             tip="Overwrites the selected function with the fields above.")
-        self.btnUpdate.pack(side="left", padx=S(6))
-        self.btnRemove = Btn(row, "", self.remove, icon="delete", variant="dangerq", compact=True,
-                             tip="Remove the selected function.")
-        self.btnRemove.pack(side="left")
-        self.btnTest = Btn(row, "Test function", self.test, icon="play", compact=True,
-                           tip="Plays the selected function's combo on the robot now. Applies unsent edits first.")
-        self.btnTest.pack(side="right")
-        row.pack(side="bottom", fill="x")
-        form.pack(side="bottom", fill="x")
-        self.hint.pack(side="bottom", fill="x", pady=(S(8), S(10)))
-        self.table.pack(fill="both", expand=True)
-        self.update_state()
+        row.pack(fill="x")
+        tk.Label(row, text="Lift angle", bg=bg, fg=C.muted, font=fnt(T["caption"])).pack(side="left", padx=(0, S(8)))
+        self.f_angle = Field(row, self.v_angle, 7, unit="deg")
+        self.f_angle.pack(side="left")
+        self.btnLive = Btn(row, "Use live", self.use_live, compact=True,
+                           tip=f"Copies the lift's current angle into this {self.what} position.")
+        self.btnLive.pack(side="left", padx=(S(8), 0))
+        self.btnGo = Btn(row, "Go there", self.go, icon="go", compact=True,
+                         tip="Drives the lift to this angle (no steps).")
+        self.btnGo.pack(side="left", padx=(S(8), 0))
+        self.btnRun = Btn(row, "Run", self.run, icon="play", compact=True,
+                          tip=f"What {'drop' if drop else 'level'}_Name() does in autonomous: drive to the {self.what} "
+                              "position, then run its steps. Applies unsent edits first.")
+        self.btnRun.pack(side="left", padx=(S(8), 0))
 
-    def selected(self):
-        return self.table.selected()
+        pick = tk.Frame(self, bg=bg)
+        pick.pack(fill="x", pady=(S(12), 0))
+        tk.Label(pick, text="Steps from combo", bg=bg, fg=C.muted, font=fnt(T["caption"])
+                 ).pack(side="left", padx=(0, S(8)))
+        self.cb = ttk.Combobox(pick, textvariable=self.v_combo, state="readonly", width=18, style="App.TCombobox")
+        self.cb.pack(side="left")
+        self.cb.bind("<<ComboboxSelected>>", lambda e: self.choose_combo())
+        self.btnOpen = Btn(pick, "Open in Combos", self.open_combo, compact=True,
+                           tip="Jumps to the Combos tab with this combo selected, to rename or test all of it.")
+        self.btnOpen.pack(side="left", padx=(S(8), 0))
+        self.lblShared = Note(self, "", size=T["caption"])
+        self.lblShared.pack(fill="x", pady=(S(4), S(6)))
 
-    def set_items(self, items):
-        self.items = items
-        self.redraw()
+        self.steps = StepList(self, app, "combo", self.steps_changed, self.test_step, lambda: app.live)
+        self.steps.before_add = self.can_add
+        self.steps.pack(fill="both", expand=True)
 
-    def set_combo_names(self, names):
-        """The combos a function can play (kept in sync by the app)."""
-        self.combo_names = list(names)
-        self.combo_labels = [f"{i + 1}. {n}" for i, n in enumerate(names)]
-        self.cb_combo["values"] = self.combo_labels
-        if self.v_combo.get() not in self.combo_labels:
-            self.v_combo.set(self.combo_labels[0] if self.combo_labels else "")
-        self.table.set_rows(self._rows(), self.selected())
+    def combo_index(self):
+        lv = self.app.cur()
+        k = lv.get(self.combo_key, -1) if lv else -1
+        return k if 0 <= k < len(self.app.model["combos"]) else -1
 
-    def _rows(self):
-        rows = []
-        for i, it in enumerate(self.items):
-            c = it.get("combo", -1)
-            btn = next((lbl for lbl, code in INTAKE_BUTTONS if code == it["button"]), f"button {it['button']}")
-            rows.append((i + 1, btn, INTAKE_WHEN[it.get("trigger", 0)],
-                         self.combo_names[c] if 0 <= c < len(self.combo_names) else "(no combo)"))
-        return rows
+    def enabled(self):
+        lv = self.app.cur()
+        return bool(lv) and (not self.drop or lv.get("drop", -1) >= 0)
 
-    def redraw(self, keep=None):
-        rows = self._rows()
-        has_keep = keep is not None and 0 <= keep < len(rows)
-        self.table.set_rows(rows, keep if has_keep else None)
-        if has_keep:
-            self.load_form()
-        self.update_state()
-
-    def read_form(self):
-        if self.v_combo.get() not in self.combo_labels:
-            self.app.notify("Make a combo first on the Combos tab, then pick it here.", "warning")
-            return None
-        return new_intake(dict(INTAKE_BUTTONS)[self.v_btn.get()], INTAKE_WHEN.index(self.v_when.get()),
-                          self.combo_labels.index(self.v_combo.get()))
-
-    def load_form(self):
-        i = self.selected()
-        if i is None:
-            return
-        it = self.items[i]
-        self.v_btn.set(next((lbl for lbl, code in INTAKE_BUTTONS if code == it["button"]), INTAKE_BUTTONS[0][0]))
-        self.v_when.set(INTAKE_WHEN[it.get("trigger", 0)])
-        c = it.get("combo", -1)
-        if 0 <= c < len(self.combo_labels):
-            self.v_combo.set(self.combo_labels[c])
-
-    def update_state(self):
-        i = self.selected()
-        for b in (self.btnUpdate, self.btnRemove, self.btnTest):
-            b.configure(state="normal" if i is not None else "disabled")
-        if not self.combo_labels:
-            self.hint.configure(text="No combos yet. Build one on the Combos tab, then pick it here.")
-        elif not self.items:
-            self.hint.configure(text="No intake functions yet. Pick a button, when, and a combo, then press “Add function”.")
-        elif i is None:
-            self.hint.configure(text="Click a function to edit it, or fill in the fields and press “Add function” for a new one.")
+    def load(self):
+        """Shows the selected level. Keeps the selected step when the list on screen is still the same one."""
+        lv, on, k = self.app.cur(), self.enabled(), self.combo_index()
+        was = self.app.suspend
+        self.app.suspend = True
+        self.v_on.set(on)
+        self.v_angle.set(f"{lv[self.angle_key]:.1f}" if on else "")
+        self.cb.current(k + 1)
+        self.app.suspend = was
+        self.f_angle.set_state("normal" if on else "disabled")
+        self.cb.configure(state="readonly" if on else "disabled")
+        for b in (self.btnLive, self.btnGo, self.btnRun):
+            b.configure(state="normal" if on else "disabled")
+        self.btnOpen.configure(state="normal" if on and k >= 0 else "disabled")
+        others = [f"{x['name']} ({what})" for i, x in enumerate(self.app.model["levels"])
+                  for key, what in (("combo", "scoring"), ("dropCombo", "drop"))
+                  if k >= 0 and x.get(key, -1) == k and not (i == self.app.levelIdx and key == self.combo_key)]
+        self.lblShared.configure(text=("Also used by " + ", ".join(others) + ". Editing these steps changes them too.")
+                                 if others else "", fg=C.warning)
+        if k >= 0:
+            items = self.app.model["combos"][k]["steps"]
         else:
-            self.hint.configure(text=f"Editing function {i + 1}. Change the fields, then press “Update function”.")
+            items = []
+        keep = self.steps.selected() if self.steps.items is items else None
+        self.steps.locked = not on
+        self.steps.locked_hint = ("Tick “This level has a drop position” to set one up." if lv else "Add a level first.")
+        self.steps.locked_empty = "No drop position." if lv else "No level."
+        self.steps.locked_warning = self.steps.locked_hint
+        self.steps.set_items(items, keep)
 
-    def add(self):
-        if len(self.items) >= MAX_INTAKE:
-            self.app.notify(f"At most {MAX_INTAKE} intake functions fit in the robot's memory.", "warning")
+    def toggle(self):
+        lv = self.app.cur()
+        if not lv:
+            self.v_on.set(False)
             return
-        item = self.read_form()
-        if item is None:
+        lv["drop"] = max(0.0, lv["angle"]) if self.v_on.get() else -1.0   # starts at the scoring angle
+        self.changed()
+
+    def on_angle_edit(self):
+        lv = self.app.cur()
+        if self.app.suspend or not self.enabled():
             return
-        self.items.append(item)
-        self.redraw(len(self.items) - 1)
-        self.on_change()
+        angle = num(self.v_angle, lv[self.angle_key])
+        lv[self.angle_key] = max(0.0, angle) if self.drop else angle
+        self.app.refresh_level_list()
+        self.app.mark_dirty()
 
-    def update_sel(self):
-        i = self.selected()
-        item = self.read_form() if i is not None else None
-        if item is not None:
-            self.items[i] = item
-            self.redraw(i)
-            self.on_change()
+    def use_live(self):
+        if self.enabled() and self.app.has_live():
+            self.v_angle.set(f"{self.app.live:.1f}")
 
-    def remove(self):
-        i = self.selected()
-        if i is not None:
-            del self.items[i]
-            self.redraw(min(i, len(self.items) - 1))
-            self.on_change()
+    def go(self):
+        if self.enabled():
+            self.app.send([f"LT GO {self.app.cur()[self.angle_key]:.2f}"])
 
-    def test(self):
-        i = self.selected()
-        if i is None:
-            self.app.notify("Select a function in the table first.", "warning")
+    def run(self):
+        if self.enabled():
+            if self.app.dirty:
+                self.app.apply()
+            self.app.send([f"LT {'RUNDROP' if self.drop else 'RUNLEVEL'} {self.app.levelIdx}"])
+
+    def changed(self):
+        """Redraws everything that shows this level or its combos."""
+        self.app.refresh_combo_list()
+        self.app.pick_combo(refresh=False)
+        self.app.refresh_level_list()
+        self.app.pick_level(refresh=False)
+        self.app.mark_dirty()
+
+    def choose_combo(self):
+        lv = self.app.cur()
+        if self.app.suspend or not lv:
             return
-        self.app.test_intake(i)
+        lv[self.combo_key] = self.cb.current() - 1
+        self.changed()
+
+    def open_combo(self):
+        if self.combo_index() >= 0:
+            self.app.comboIdx = self.combo_index()
+            self.app.refresh_all()
+            self.app.tabs.select(1)
+
+    def can_add(self):
+        if self.combo_index() < 0 and len(self.app.model["combos"]) >= MAX_COMBOS:
+            self.app.notify(f"The robot holds at most {MAX_COMBOS} combos. Pick an existing one, or remove one on "
+                            "the Combos tab.", "warning")
+            return False
+        return True
+
+    def steps_changed(self):
+        lv = self.app.cur()
+        if not lv:
+            return
+        if self.combo_index() < 0 and self.steps.items:
+            name = clean_name(f"{lv['name'][:5]}_score" if not self.drop else f"{lv['name'][:6]}_drop")
+            self.app.model["combos"].append({"name": name, "steps": self.steps.items})
+            lv[self.combo_key] = len(self.app.model["combos"]) - 1
+        self.changed()
+
+    def test_step(self, i):
+        k = self.combo_index()
+        if k >= 0:
+            if self.app.dirty:
+                self.app.apply()
+            self.app.send([f"LT TESTSTEP {k} {i}"])
 
 
 class App(tk.Tk):
@@ -1530,9 +1922,13 @@ class App(tk.Tk):
         self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - S(20))}")
         self.minsize(min(S(1040), w), min(S(640), h))
         self.model = normalize_model(default_model())
-        self.loaded_from_robot = False
+        self.want_pull = False   # take the next settings the robot sends (nothing saved here yet, or asked for)
+        self.robot_model = None  # what the robot last said it has
+        self.robot_old = False   # its program is too old to run the steps as shown here
         self.dirty = False
+        self._writeJob = None    # a change waiting to be written into the code
         self.live = 0.0
+        self.motor_angles = []   # per motor, index == device
         self.t_live = 0.0        # when the robot last sent the lift angle (0 = never)
         self.t_ping = 0.0
         self.moving = False
@@ -1543,6 +1939,8 @@ class App(tk.Tk):
         self.levelIdx = 0
         self.comboIdx = 0
         self.suspend = False
+        self.pending_pauses = {}   # id(step list) -> a pause added after its last step
+        self.recording = None      # {"samples", "asked", "stopping", "gap"} while recording the controller
         self._noteJob = None
         if demo:
             self.model = sample_model()
@@ -1551,7 +1949,7 @@ class App(tk.Tk):
                 with open(BACKUP, encoding="utf-8") as f:
                     self.model = normalize_model(json.load(f))
             except (OSError, ValueError):
-                pass
+                self.want_pull = True    # first run: start from what the robot has
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         self._build()
@@ -1563,6 +1961,7 @@ class App(tk.Tk):
             self.bind(f"<Control-Key-{n + 1}>", lambda e, n=n: self.tabs.select(n))
         self.refresh_all()
         self.connect()
+        self.protocol("WM_DELETE_WINDOW", self.close_window)
         self.after(60, self.poll)
 
     # ── layout ──
@@ -1577,8 +1976,6 @@ class App(tk.Tk):
         self._tab_start()
         self._tab_combos()
         self._tab_levels()
-        self._tab_actions()
-        self._tab_intake()
         self.tabs.select(0)
         self._build_status()
 
@@ -1600,8 +1997,8 @@ class App(tk.Tk):
             tip="Halts the lift and every running step on the robot, immediately. (Esc)").pack(side="right")
         tk.Frame(inner, bg=C.line, width=1).pack(side="right", fill="y", padx=S(14), pady=S(4))
         self.btnSave = Btn(inner, "Save", self.save_all, icon="save",
-                           tip="Sends everything to the robot, saves it on the brain's SD card, and writes it into the code "
-                               "(defaults + one function per combo). Rebuild and upload afterwards. (Ctrl+S)")
+                           tip="Writes everything into the code right away and sends it to the robot. Rebuild and "
+                               "upload to keep it on the robot. (Ctrl+S)")
         self.btnSave.pack(side="right", padx=(0, S(8)))
         self.btnApply = Btn(inner, "Apply to robot", self.apply, icon="upload",
                             tip="Sends everything on screen to the robot. It takes effect immediately, but is lost on "
@@ -1636,10 +2033,16 @@ class App(tk.Tk):
         inner = tk.Frame(gp, bg=C.panel)
         inner.pack(fill="both", expand=True, padx=S(18), pady=S(16))
         tk.Label(inner, text="Lift position", bg=C.panel, fg=C.text, font=fnt(T["heading"], "bold"), anchor="w").pack(fill="x")
-        self.lblLive = tk.Label(inner, text="0.0°", bg=C.panel, fg=C.text, font=mono(T["readout"], "bold"), anchor="w")
+        self.lblLive = tk.Label(inner, text="—", bg=C.panel, fg=C.muted, font=mono(T["readout"], "bold"), anchor="w")
         self.lblLive.pack(fill="x", pady=(S(6), 0))
         self.lblMoving = tk.Label(inner, text="Idle", bg=C.panel, fg=C.muted, font=fnt(), anchor="w")
         self.lblMoving.pack(fill="x")
+        self.lblArm = tk.Label(inner, text="Claw arm: —", bg=C.panel, fg=C.muted, font=mono(T["body"]), anchor="w")
+        self.lblArm.pack(fill="x", pady=(S(6), 0))
+        Btn(inner, "Set lift to 0", self.zero_lift, icon="refresh", compact=True,
+            tip="Calls the lift's present position 0. Nothing moves. Levels, the forward limit and angle functions "
+                "are measured from this new zero, and R2 will not lower the lift below it. It lasts until the "
+                "program restarts or the lift presses its bottom switch.").pack(anchor="w", pady=(S(8), 0))
         # Controls under the gauge are packed first, so a short window shrinks the gauge, not them.
         low = tk.Frame(inner, bg=C.panel)
         low.pack(side="bottom", fill="x")
@@ -1673,6 +2076,7 @@ class App(tk.Tk):
         page.pack(fill="both", expand=True)
         wrap = tk.Frame(page.body, bg=C.base)
         wrap.pack(fill="both", expand=True, padx=S(24), pady=S(14))
+        wrap.scroll = page
         return wrap
 
     def _wheel(self, e):
@@ -1720,8 +2124,25 @@ class App(tk.Tk):
 
     def _tab_combos(self):
         wrap = self._page("Combos")
+        self.combosScroll = wrap.scroll
         Note(wrap, "A combo is a named list of steps. Pick one for each scoring level; every combo is also saved into "
                    "the code as a function.").pack(fill="x", pady=(0, S(10)))
+        rec = tk.Frame(wrap, bg=C.base)
+        rec.pack(fill="x", pady=(0, S(12)))
+        self.btnRecord = Btn(rec, "Record from controller", self.start_record, icon="play",
+                             tip="Makes a new combo from what you do with the controller. Open LIFT TUNER on the "
+                                 "robot first. Records the lift (R1/R2), claw arm (X/A), intake (L1/L2) and the "
+                                 "claw and orientation pistons (B / RIGHT). Driving is not recorded.")
+        self.btnRecord.pack(side="left")
+        self.btnRecDone = Btn(rec, "Done", self.finish_pressed, icon="save", variant="primary",
+                              tip="Ends the recording and turns it into a new combo.")
+        self.btnRecAgain = Btn(rec, "Start again", self.restart_record, icon="refresh",
+                               tip="Throws away what has been recorded so far and starts over at once.")
+        self.btnRecCancel = Btn(rec, "Cancel", self.cancel_record, variant="quiet",
+                                tip="Ends the recording and throws it away.")
+        self.lblRec = Note(rec, "")
+        self.lblRec.pack(side="right", fill="x", expand=True, padx=(S(12), 0))
+        self.show_record_state()
         row = tk.Frame(wrap, bg=C.base)
         row.pack(fill="both", expand=True)
         left = tk.Frame(row, bg=C.base)
@@ -1757,7 +2178,8 @@ class App(tk.Tk):
         self.lblUsed = Note(right, "")
         self.lblUsed.pack(fill="x", pady=(S(6), 0))
         rule(right, (S(10), S(10)))
-        st = Section(right, "Steps", "Steps play in order. Each delay counts from when the previous step started.")
+        st = Section(right, "Steps", "Each step waits for the one before to finish, unless that one is async. "
+                                     "“Add pause” puts a pause between two steps.")
         st.pack(fill="both", expand=True)
         Btn(st.head, "Test whole combo", self.test_combo, icon="play", compact=True,
             tip="Plays this combo right now without moving the lift. Applies unsent edits first.").pack(side="right")
@@ -1766,8 +2188,10 @@ class App(tk.Tk):
 
     def _tab_levels(self):
         wrap = self._page("Scoring levels")
-        Note(wrap, "UP / LEFT on the controller step through these levels. The lift drives to the angle, "
-                   "then the level's combo plays.").pack(fill="x", pady=(0, S(14)))
+        self.levelsScroll = wrap.scroll
+        Note(wrap, "Each level has a scoring position and, if you want one, a drop position. For autonomous: "
+                   "level_Name() goes to the scoring position, drop_Name() to the drop position. Each runs its own "
+                   "steps when the lift gets there.").pack(fill="x", pady=(0, S(14)))
         row = tk.Frame(wrap, bg=C.base)
         row.pack(fill="both", expand=True)
         left = tk.Frame(row, bg=C.base)
@@ -1778,7 +2202,7 @@ class App(tk.Tk):
         bt.pack(side="bottom", fill="x", pady=(S(8), 0))      # packed first: stays visible in a short window
         self.lstLevels = ListTable(self.secLevels.body,
                                    [("n", "#", 30, "w", False), ("name", "Name", 100, "w", True),
-                                    ("angle", "Angle", 62, "e", False), ("combo", "Combo", 86, "w", False),
+                                    ("angle", "Score", 58, "e", False), ("drop", "Drop", 58, "e", False),
                                     ("at", "Robot", 50, "w", False)],
                                    empty_text="No levels yet.\nPress “Add” to make one.", height=7,
                                    on_select=lambda i: self.pick_level(),
@@ -1796,71 +2220,24 @@ class App(tk.Tk):
 
         right = tk.Frame(row, bg=C.base)
         right.pack(side="left", fill="both", expand=True)
-        det = Section(right, "Level")
-        det.pack(fill="x")
-        self.v_lname, self.v_langle = tk.StringVar(), tk.StringVar()
-        fr = tk.Frame(det.body, bg=C.base)
-        fr.pack(fill="x")
-
-        def cell(c, title):
-            f = tk.Frame(fr, bg=C.base)
-            f.grid(row=0, column=c, sticky="w", padx=(0, S(16)))
-            tk.Label(f, text=title, bg=C.base, fg=C.muted, font=fnt(T["caption"])).pack(anchor="w", pady=(0, S(3)))
-            return f
-
-        Field(cell(0, "Name"), self.v_lname, 11, numeric=False).pack(anchor="w")
-        a = cell(1, "Lift angle")
-        ar = tk.Frame(a, bg=C.base)
-        ar.pack(anchor="w")
-        Field(ar, self.v_langle, 7, unit="deg").pack(side="left")
-        Btn(ar, "Use live", lambda: self.has_live() and (
-                self.v_langle.set(f"{self.live:.1f}"), self.on_level_edit()), compact=True,
-            tip="Copies the lift's current angle into this level.").pack(side="left", padx=(S(8), 0))
-        ar2 = tk.Frame(det.body, bg=C.base)
-        ar2.pack(fill="x", pady=(S(12), 0))
-        Btn(ar2, "Go there", lambda: self.send([f"LT GO {num(self.v_langle):.2f}"]), icon="go",
-            tip="Drives the lift to this angle (no combo).").pack(side="left")
-        Btn(ar2, "Run level (go + combo)", self.run_level, icon="play", variant="secondary",
-            tip="Exactly what UP / LEFT do in a match: drive to this level, then play its combo. Applies unsent edits first."
-            ).pack(side="left", padx=(S(8), 0))
-        for v in (self.v_lname, self.v_langle):
-            v.trace_add("write", lambda *a: self.on_level_edit())
-        rule(right, (S(14), S(14)))
-        cc = Section(right, "Combo that plays when the lift arrives")
-        cc.pack(fill="both", expand=True)
-        cr = tk.Frame(cc.body, bg=C.base)
-        cr.pack(fill="x")
-        self.v_lcombo = tk.StringVar()
-        self.cbCombo = ttk.Combobox(cr, textvariable=self.v_lcombo, state="readonly", width=18, style="App.TCombobox")
-        self.cbCombo.pack(side="left")
-        self.cbCombo.bind("<<ComboboxSelected>>", lambda e: self.on_level_combo())
-        Btn(cr, "Edit combo", self.edit_level_combo, icon="go", tip="Jumps to the Combos tab with this combo selected."
-            ).pack(side="left", padx=(S(8), 0))
-        Btn(cr, "New combo", lambda: self.add_combo(assign=True), icon="add",
-            tip="Creates an empty combo, gives it to this level, and opens it on the Combos tab."
-            ).pack(side="left", padx=(S(8), 0))
-        self.lblSteps = tk.Label(cc.body, text="", bg=C.base, fg=C.text, font=fnt(), justify="left", anchor="nw")
-        self.lblSteps.pack(fill="both", expand=True, pady=(S(12), 0))
-
-    def _tab_actions(self):
-        wrap = self._page("Angle functions")
-        sec = Section(wrap, "Angle functions",
-                      "When the lift passes an angle, play a combo or one step. Tie it to a button to make it fire only "
-                      "while you hold that button, or once after you tap it.")
-        sec.meta.configure(text=f"up to {MAX_ACTIONS}")
-        sec.pack(fill="both", expand=True)
-        self.actions = StepList(sec.body, self, "action", self.on_model_edit, self.test_action, lambda: self.live)
-        self.actions.pack(fill="both", expand=True)
-
-    def _tab_intake(self):
-        wrap = self._page("Intake")
-        sec = Section(wrap, "Intake buttons",
-                      "Play a combo when you press or release an intake button. The intake still runs as usual; "
-                      "the combo plays on top of it. On the robot, open INTAKE TUNER in the driver menu.")
-        sec.meta.configure(text=f"up to {MAX_INTAKE}")
-        sec.pack(fill="both", expand=True)
-        self.intake = IntakePanel(sec.body, self, self.mark_dirty)
-        self.intake.pack(fill="both", expand=True)
+        name = tk.Frame(right, bg=C.base)
+        name.pack(fill="x")
+        tk.Label(name, text="Level name", bg=C.base, fg=C.text, font=fnt(T["heading"], "bold")
+                 ).pack(side="left", padx=(0, S(10)))
+        self.v_lname = tk.StringVar()
+        Field(name, self.v_lname, 11, numeric=False).pack(side="left")
+        self.v_lname.trace_add("write", lambda *a: self.on_level_edit())
+        self.posTabs = Tabs(right)
+        self.posTabs.bar.pack_configure(padx=0)
+        self.posTabs.pack(fill="both", expand=True, pady=(S(8), 0))
+        panes = []
+        for title, drop in (("Scoring position", False), ("Drop position", True)):
+            pane = LevelPosition(self.posTabs.add(title), self, drop)
+            pane.pack(fill="both", expand=True, pady=(S(10), 0))
+            pane.v_angle.trace_add("write", lambda *a, p=pane: p.on_angle_edit())
+            panes.append(pane)
+        self.posTabs.select(0)
+        self.scorePane, self.dropPane = panes
 
     # ── model <-> widgets ──
     def refresh_all(self):
@@ -1875,8 +2252,6 @@ class App(tk.Tk):
             self.comboIdx = min(self.comboIdx, len(m["combos"]) - 1)
         self.refresh_combo_list()
         self.refresh_level_list()
-        self.actions.set_items(m["actions"])
-        self.intake.set_items(m["intake"])
         self.pick_combo(refresh=False)
         self.pick_level(refresh=False)
         self.suspend = False
@@ -1897,9 +2272,8 @@ class App(tk.Tk):
         self.lstCombos.set_rows([(i + 1, c["name"], len(c["steps"])) for i, c in enumerate(combos)],
                                 self.comboIdx if combos else None)
         self.secCombos.meta.configure(text=f"{len(combos)} of {MAX_COMBOS}")
-        self.actions.set_combo_names([c["name"] for c in combos])
-        self.intake.set_combo_names([c["name"] for c in combos])
-        self.cbCombo["values"] = ["(no combo)"] + [c["name"] for c in combos]
+        for pane in (self.scorePane, self.dropPane):
+            pane.cb["values"] = ["(no combo)"] + [c["name"] for c in combos]
 
     def pick_combo(self, refresh=True):
         if refresh:
@@ -1925,9 +2299,11 @@ class App(tk.Tk):
         clash = sum(1 for x in self.model["combos"] if ident(x["name"]) == ident(c["name"])) > 1
         self.lblFunc.configure(text=f"{names[self.comboIdx]}()" + ("  (name clash, renamed)" if clash else ""),
                                fg=C.warning if clash else C.accent)
-        used = [lv["name"] for lv in self.model["levels"] if lv["combo"] == self.comboIdx]
-        self.lblUsed.configure(text=("Used by level: " + ", ".join(used)) if used else
-                               "Not used by any level yet. Pick it on the Scoring levels tab.")
+        used = [f"{lv['name']} ({what})" for lv in self.model["levels"]
+                for key, what in (("combo", "scoring"), ("dropCombo", "drop")) if lv.get(key, -1) == self.comboIdx]
+        text = ("Used by level: " + ", ".join(used)) if used else \
+            "Not used by any level yet. Pick it on the Scoring levels tab."
+        self.lblUsed.configure(text=text)
 
     def on_combo_name(self):
         c = self.cur_combo()
@@ -1945,18 +2321,14 @@ class App(tk.Tk):
         self.pick_level(refresh=False)
         self.mark_dirty()
 
-    def add_combo(self, assign=False):
+    def add_combo(self):
         if len(self.model["combos"]) >= MAX_COMBOS:
             self.notify(f"The robot holds at most {MAX_COMBOS} combos.", "warning")
             return
         self.model["combos"].append({"name": f"Combo{len(self.model['combos']) + 1}", "steps": []})
         self.comboIdx = len(self.model["combos"]) - 1
-        if assign and self.cur():
-            self.cur()["combo"] = self.comboIdx
         self.mark_dirty()
         self.refresh_all()
-        if assign:
-            self.tabs.select(1)
 
     def dup_combo(self):
         c = self.cur_combo()
@@ -1975,7 +2347,7 @@ class App(tk.Tk):
         if not c:
             return
         i = self.comboIdx
-        if any(lv["combo"] == i for lv in self.model["levels"]) and not messagebox.askyesno(
+        if any(i in (lv["combo"], lv.get("dropCombo", -1)) for lv in self.model["levels"]) and not messagebox.askyesno(
                 "Remove combo", f"“{c['name']}” is used by a level. Remove it anyway? That level will have no combo."):
             return
         del self.model["combos"][i]
@@ -1986,19 +2358,128 @@ class App(tk.Tk):
             k = f.get("combo", -1)
             f["combo"] = -1 if k == i else (k - 1 if k > i else k)
         for lv in self.model["levels"]:
-            lv["combo"] = -1 if lv["combo"] == i else (lv["combo"] - 1 if lv["combo"] > i else lv["combo"])
+            for key in ("combo", "dropCombo"):
+                k = lv.get(key, -1)
+                lv[key] = -1 if k == i else (k - 1 if k > i else k)
         self.comboIdx = max(0, i - 1)
         self.mark_dirty()
         self.refresh_all()
 
-    def edit_level_combo(self):
-        lv = self.cur()
-        if lv and lv["combo"] >= 0:
-            self.comboIdx = lv["combo"]
-            self.refresh_all()
-            self.tabs.select(1)
-        else:
-            self.notify("This level has no combo yet. Pick one in the box, or press “New combo”.", "warning")
+    # -- recording a combo from the controller
+    REC_REPLY_S = 1.5   # how long the robot gets to answer "start" or "done"
+
+    def show_record_state(self, text=None):
+        on = self.recording is not None
+        for b in (self.btnRecDone, self.btnRecAgain, self.btnRecCancel):
+            b.pack_forget()
+        if on:
+            self.btnRecDone.pack(side="left", padx=(S(8), 0), before=self.lblRec)
+            self.btnRecAgain.pack(side="left", padx=(S(6), 0), before=self.lblRec)
+            finishing = "disabled" if self.recording["stopping"] else "normal"
+            self.btnRecDone.configure(state=finishing)
+            self.btnRecAgain.configure(state=finishing)
+            self.btnRecCancel.pack(side="left", padx=(S(6), 0), before=self.lblRec)
+        self.btnRecord.configure(state="disabled" if on else "normal")
+        self.lblRec.configure(text=text or ("" if on else "Open LIFT TUNER on the robot, then press Record."),
+                              fg=C.danger if on else C.muted)
+
+    def start_record(self):
+        if self.recording is not None:
+            return
+        if len(self.model["combos"]) >= MAX_COMBOS:
+            self.notify(f"The robot holds at most {MAX_COMBOS} combos. Remove one first.", "warning")
+            return
+        if not self.has_live():
+            return
+        self.begin_record()
+
+    def begin_record(self):
+        # lines still on their way from an earlier attempt are ignored: a recording opens with line number 0
+        self.recording = {"samples": [], "asked": time.time(), "stopping": None, "gap": False}
+        self.send(["LT REC 1"])      # the robot starts over if it was already recording
+        self.show_record_state("Waiting for the robot…")
+
+    def restart_record(self):
+        if self.recording is None or self.recording["stopping"] or not self.has_live():
+            return
+        self.begin_record()
+        self.notify("Started again: the earlier movements were thrown away.", "info")
+
+    def finish_pressed(self):
+        r = self.recording
+        if r is None or r["stopping"]:
+            return
+        if not r["samples"]:
+            self.cancel_record()
+            return
+        r["stopping"] = time.time()
+        self.send(["LT REC 0"])
+        self.show_record_state("Finishing…")
+
+    def cancel_record(self):
+        if self.recording is None:
+            return
+        self.recording = None
+        if self.link:
+            self.link.send(["LT REC 0"])
+        self.show_record_state()
+        self.notify("Recording thrown away.", "info")
+
+    def on_record_sample(self, s):
+        r = self.recording
+        if r is None or (not r["samples"] and not (s["seq"] == 0 and s["rec"])):
+            return      # not ours (for example the last line of a cancelled recording)
+        if s["seq"] != len(r["samples"]):
+            r["gap"] = True
+        r["samples"].append(s)
+        if not s["rec"]:
+            self.finish_record()
+        elif not r["stopping"]:
+            n = len(record_to_steps(r["samples"])[0])
+            self.show_record_state(f"● Recording: {n} step{'' if n == 1 else 's'} so far (the robot holds "
+                                   f"{MAX_COMBO_STEPS}). Use the controller, then press Done.")
+
+    def check_record(self, now):
+        """Gives up on a robot that does not answer."""
+        r = self.recording
+        if r is None:
+            return
+        if not r["samples"] and now - r["asked"] > self.REC_REPLY_S:
+            self.recording = None
+            self.show_record_state()
+            self.notify("The robot did not start recording. Open LIFT TUNER on it, and check that the new "
+                        "program is uploaded.", "danger")
+        elif r["stopping"] and now - r["stopping"] > self.REC_REPLY_S:
+            r["gap"] = True      # its last line never came
+            self.finish_record()
+
+    def finish_record(self):
+        """Turns what was recorded into a new combo."""
+        r, self.recording = self.recording, None
+        self.show_record_state()
+        if r is None:
+            return
+        steps, left_out = record_to_steps(r["samples"])
+        if not steps:
+            self.notify("Nothing was recorded, so no combo was made. Use R1/R2, X/A, L1/L2, B or RIGHT.", "warning")
+            return
+        if len(self.model["combos"]) >= MAX_COMBOS:
+            self.notify(f"The robot holds at most {MAX_COMBOS} combos: the recording was not added.", "danger")
+            return
+        names = {c["name"] for c in self.model["combos"]}
+        name = next(f"Rec{i}" for i in range(1, MAX_COMBOS + 2) if f"Rec{i}" not in names)
+        self.model["combos"].append({"name": name, "steps": steps})
+        self.comboIdx = len(self.model["combos"]) - 1
+        self.mark_dirty()
+        self.refresh_all()
+        problems = []
+        if left_out:
+            problems.append(f"the last {left_out} did not fit")
+        if r["gap"]:
+            problems.append("some data from the robot was lost, so check the steps")
+        self.notify(f"Made combo {name} with {len(steps)} step{'' if len(steps) == 1 else 's'}" +
+                    (f", but {' and '.join(problems)}." if problems else ". Rename it above if you like."),
+                    "warning" if problems else "success")
 
     # -- levels
     def refresh_level_list(self):
@@ -2006,8 +2487,8 @@ class App(tk.Tk):
         rows, tags = [], []
         for i, lv in enumerate(levels):
             here = i == self.curLevel
-            rows.append((i + 1, lv["name"], f"{lv['angle']:.0f}°", self.combo_name(lv["combo"]) or "(none)",
-                         "here" if here else ""))
+            rows.append((i + 1, lv["name"], f"{lv['angle']:.0f}°",
+                         f"{lv['drop']:.0f}°" if lv.get("drop", -1) >= 0 else "-", "here" if here else ""))
             tags.append("now" if here else None)
         self.lstLevels.set_rows(rows, self.levelIdx if levels else None, tags)
         self.secLevels.meta.configure(text=f"{len(levels)} of {MAX_LEVELS}")
@@ -2024,27 +2505,10 @@ class App(tk.Tk):
         was = self.suspend
         self.suspend = True
         self.v_lname.set(lv["name"] if lv else "")
-        self.v_langle.set(f"{lv['angle']:.1f}" if lv else "")
-        self.cbCombo.current((lv["combo"] + 1) if lv and 0 <= lv["combo"] < len(self.model["combos"]) else 0)
         self.suspend = was
-        steps = []
-        if lv and 0 <= lv["combo"] < len(self.model["combos"]):
-            steps = self.model["combos"][lv["combo"]]["steps"]
-        self.lblSteps.configure(text=("\n".join(f"{i + 1}.  {step_summary(s)}" for i, s in enumerate(steps)) if steps else
-                                      ("This combo has no steps yet." if lv and lv["combo"] >= 0 else
-                                       "No combo: the lift just drives to this angle and stops.")),
-                                fg=C.text if steps else C.muted)
+        self.scorePane.load()
+        self.dropPane.load()
         self.draw_gauge()
-
-    def on_level_combo(self):
-        lv = self.cur()
-        if self.suspend or not lv:
-            return
-        lv["combo"] = self.cbCombo.current() - 1
-        self.refresh_level_list()
-        self.pick_level(refresh=False)
-        self.update_combo_info()
-        self.mark_dirty()
 
     def on_start_edit(self):
         if self.suspend:
@@ -2060,15 +2524,39 @@ class App(tk.Tk):
         if self.suspend or not lv:
             return
         lv["name"] = self.v_lname.get() or "Level"
-        lv["angle"] = num(self.v_langle, lv["angle"])
         self.refresh_level_list()
         self.mark_dirty()
 
-    def on_model_edit(self):
-        self.refresh_level_list()
-        self.mark_dirty()
+    # -- every change goes into the code by itself
+    WRITE_DELAY_MS = 1200   # after the last change, so half-typed values are not written
+
+    def schedule_write(self):
+        self.cancel_write()
+        self._writeJob = self.after(self.WRITE_DELAY_MS, self.auto_write)
+
+    def cancel_write(self):
+        if self._writeJob:
+            self.after_cancel(self._writeJob)
+            self._writeJob = None
+
+    def auto_write(self):
+        self._writeJob = None
+        ok, note = self.write_code(quiet=True)
+        if ok:
+            self.notify(f"{time.strftime('%H:%M:%S')}: {note}. Rebuild and upload to put it on the robot.", "success")
+        else:
+            self.notify("NOT written into the code: " + note, "danger")
+
+    def close_window(self):
+        if self._writeJob:       # a change made just before closing
+            self.cancel_write()
+            ok, note = self.write_code()
+            if not ok:
+                return           # the error is on screen: stay open so nothing is lost
+        self.destroy()
 
     def mark_dirty(self):
+        self.schedule_write()
         self.dirty = True
         self.draw_gauge()
         self.update_status()
@@ -2077,7 +2565,7 @@ class App(tk.Tk):
         if len(self.model["levels"]) >= MAX_LEVELS:
             self.notify(f"The robot holds at most {MAX_LEVELS} levels.", "warning")
             return
-        self.model["levels"].append({"name": f"Level{len(self.model['levels']) + 1}", "angle": round(self.live, 1), "combo": -1})
+        self.model["levels"].append(new_level(f"Level{len(self.model['levels']) + 1}", round(self.live, 1)))
         self.levelIdx = len(self.model["levels"]) - 1
         self.mark_dirty()
         self.refresh_all()
@@ -2116,16 +2604,24 @@ class App(tk.Tk):
     def update_status(self):
         if self.link:
             self.set_conn("Demo robot" if self.demo else f"Connected to {getattr(self.link, 'port', 'brain')}", "ok")
-        if self.dirty:
+        differs = bool(self.link and self.robot_model and not same_settings(self.robot_model, self.model))
+        if self.link and self.robot_old:
+            col, text = C.danger, "Robot has an OLD program"
+            hint = "Steps will NOT wait. Close this window, then rebuild and upload."
+        elif self.dirty:
             col, text, hint = C.warning, "Unsent edits", "Press Apply to robot (Ctrl+Enter) to try them."
+        elif differs:
+            col, text = C.warning, "Robot has different settings"
+            hint = "Apply to robot sends yours. Load from robot replaces yours."
         elif self.link:
             col, text, hint = C.success, "In sync with robot", ""
         else:
             col, text, hint = C.subtle, "Not connected", ""
         paint_dot(self.dotSync, col)
-        self.lblSync.configure(text=text, fg=C.text if self.dirty else C.muted)
+        self.lblSync.configure(text=text, fg=C.danger if (self.link and self.robot_old) else
+                               C.text if (self.dirty or differs) else C.muted)
         self.lblHint.configure(text=hint)
-        self.btnApply.configure(variant="primary" if self.dirty else "secondary")
+        self.btnApply.configure(variant="primary" if (self.dirty or differs) else "secondary")
 
     # ── robot ──
     def has_live(self):
@@ -2136,7 +2632,24 @@ class App(tk.Tk):
                     "warning")
         return False
 
+    def motor_angle(self, dev, warn=True):
+        """The motor's current angle, or None (with the reason, if warn) when there is no fresh reading."""
+        if not (self.link and time.time() - self.t_live < 1.5):
+            if warn:
+                self.has_live()      # says that nothing is coming from the robot
+            return None
+        if dev >= len(self.motor_angles):
+            why = "The robot does not send this motor's angle. Upload the new program."
+        elif not math.isfinite(self.motor_angles[dev]) or abs(self.motor_angles[dev]) > 1e6:
+            why = f"{DEVICES[dev]} is not answering. Check that motor and its cable."
+        else:
+            return self.motor_angles[dev]
+        if warn:
+            self.notify(why, "warning")
+        return None
+
     def connect(self):
+        self.cancel_record()
         if self.link:
             self.link.close()
             self.link = None
@@ -2164,14 +2677,16 @@ class App(tk.Tk):
                         self.set_conn("vexcom not found", "bad")
                         self.notify("Plugged into the controller, but vexcom (PROS extension) wasn't found. Plug into the brain or install PROS.", "danger")
                         return
-                    self.link = vexcom_link.VexcomLink(port, vexcom, keep=("LTL|", "LTC|"))
+                    self.link = vexcom_link.VexcomLink(port, vexcom, keep=("LTL|", "LTC|", "LTR|"))
                 else:
                     self.link = SerialLink(port)
             except Exception as e:
                 self.set_conn(f"Can't open {port}", "bad")
                 self.notify(str(e), "danger")
                 return
-        self.loaded_from_robot = False
+        self.robot_model = None
+        self.robot_old = False
+        self.motor_angles = []
         self.t_live = self.t_ping = 0.0
         self.update_status()
 
@@ -2185,6 +2700,22 @@ class App(tk.Tk):
     def stop(self):
         self.send(["LT STOP"])
 
+    def zero_lift(self):
+        if self.recording is not None:
+            self.notify("Finish or cancel the recording first.", "warning")
+            return
+        if not self.has_live():
+            return
+        self.send(["LT ZERO"])
+        self.notify("Setting the lift to 0…", "info")
+        self.after(1000, self.check_zero)
+
+    def check_zero(self):
+        if self.link and time.time() - self.t_live < 1.5 and abs(self.live) < 5.0:
+            self.notify("The lift's present position is now 0. Nothing was moved.", "success")
+        else:
+            self.notify("The lift angle did not change to 0. Upload the new program, then try again.", "danger")
+
     def apply(self):
         self.send(model_to_commands(self.model))
         self.save_backup()
@@ -2194,27 +2725,24 @@ class App(tk.Tk):
     def pull(self):
         if self.dirty and not messagebox.askyesno("Discard edits?", "Replace what's on screen with what the robot has?"):
             return
-        self.loaded_from_robot = False
+        self.want_pull = True
         self.dirty = False
         self.update_status()
         self.notify("Asked the robot for its settings…", "info")
 
     def save_all(self):
-        """One tap: code + robot (apply and SD card) + local backup."""
+        """One tap: code + robot (to try it now) + local backup."""
+        self.cancel_write()
         ok, note = self.write_code()
         if not ok:
             return
-        parts = [note]
         if self.link:
             self.apply()
-            self.send(["LT SAVE"])
-            parts.append("robot SD card")
         else:
             self.save_backup()
             self.dirty = False
             self.update_status()
-            parts.append("robot not connected, so not sent")
-        self.notify(f"Saved {time.strftime('%H:%M:%S')}: " + ", ".join(parts), "success")
+        self.notify(f"Saved {time.strftime('%H:%M:%S')}: {note}. Rebuild and upload to keep it on the robot.", "success")
 
     def save_backup(self):
         if self.demo:
@@ -2225,7 +2753,7 @@ class App(tk.Tk):
         except OSError:
             pass
 
-    def write_code(self):
+    def write_code(self, quiet=False):
         """Writes the defaults + one function per combo into the source. -> (ok, note)"""
         m = self.model
         n = len(m["combos"])
@@ -2241,7 +2769,8 @@ class App(tk.Tk):
             src = replace_region(src, FUNCS_BEGIN, FUNCS_END, combo_functions(m), nl)
             hdr = replace_region(hdr, DECLS_BEGIN, DECLS_END, combo_decls(m), "\r\n" if "\r\n" in hdr else "\n")
         except (OSError, ValueError) as e:
-            messagebox.showerror("Can't write the code", str(e))
+            if not quiet:
+                messagebox.showerror("Can't write the code", str(e))
             return False, str(e)
         try:
             with open(SOURCE, "w", encoding="utf-8", newline="") as f:
@@ -2249,16 +2778,11 @@ class App(tk.Tk):
             with open(HEADER_H, "w", encoding="utf-8", newline="") as f:
                 f.write(hdr)
         except OSError as e:
-            messagebox.showerror("Can't write the code", str(e))
+            if not quiet:
+                messagebox.showerror("Can't write the code", str(e))
             return False, str(e)
         self.save_backup()
         return True, f"code updated, {n} combo function{'s' if n != 1 else ''}"
-
-    def run_level(self):
-        if self.cur():
-            if self.dirty:
-                self.apply()
-            self.send([f"LT RUNLEVEL {self.levelIdx}"])
 
     def test_combo(self):
         if self.cur_combo():
@@ -2271,20 +2795,6 @@ class App(tk.Tk):
             self.apply()
         self.send([f"LT TESTSTEP {self.comboIdx} {i}"])
 
-    def test_action(self, i):
-        if self.dirty:
-            self.apply()
-        self.send([f"LT TESTACT {i}"])
-
-    def test_intake(self, i):
-        c = self.model["intake"][i]["combo"]
-        if c < 0:
-            self.notify("That function has no combo to test.", "warning")
-            return
-        if self.dirty:
-            self.apply()
-        self.send([f"LT TESTCOMBO {c}"])
-
     def poll(self):
         if self.link:
             if getattr(self.link, "tick", None):
@@ -2293,7 +2803,13 @@ class App(tk.Tk):
                 self.set_conn("Connection lost", "bad")
                 self.notify("Lost the connection to the brain. Press Reconnect.", "danger")
                 self.link = None
+                self.lblLive.configure(text="—", fg=C.muted)
+                self.lblArm.configure(text="Claw arm: —", fg=C.muted)
+                self.lblMoving.configure(text="No data from the robot")
                 self.update_status()
+                if self.recording is not None:
+                    self.recording["gap"] = True
+                    self.finish_record()
             else:
                 now = time.time()
                 if now - self.t_ping >= 0.5:   # tells the robot this window is open, so it sends the lift angle
@@ -2304,9 +2820,13 @@ class App(tk.Tk):
                         self.on_line(self.link.lines.get_nowait())
                 except queue.Empty:
                     pass
+                self.check_record(now)
                 if now - self.t_live >= 1.5:
-                    self.lblLive.configure(fg=C.muted)
+                    self.lblLive.configure(text="—", fg=C.muted)
+                    self.lblArm.configure(text="Claw arm: —", fg=C.muted)
                     self.lblMoving.configure(text="No data from the robot")
+        self.levelsScroll.refit_if_stale()
+        self.combosScroll.refit_if_stale()
         self.after(60, self.poll)
 
     def on_line(self, line):
@@ -2314,26 +2834,47 @@ class App(tk.Tk):
             s = parse_ltl(line)
             if s:
                 self.t_live = time.time()
+                self.motor_angles = s["angles"]
+                for editor in (self.comboList, self.scorePane.steps, self.dropPane.steps):
+                    editor.show_motor_live()
                 prevLevel = self.curLevel
                 self.live, self.moving, self.combo_running, self.curLevel = s["live"], s["moving"], s["combo"], s["level"]
                 if prevLevel != self.curLevel and self.model["levels"]:
                     self.refresh_level_list()
                 self.lblLive.configure(text=f"{self.live:.1f}°", fg=C.warning if self.moving else C.text)
+                arm = self.motor_angle(DEVICES.index("Claw arm"), warn=False)
+                self.lblArm.configure(text="Claw arm: " + ("—" if arm is None else f"{arm:.1f}°"),
+                                      fg=C.muted if arm is None else C.text)
                 self.lblMoving.configure(text="Running a combo…" if self.combo_running else ("Moving…" if self.moving else "Idle"))
                 self.draw_gauge()
-        elif line.startswith("LTC|") and not self.dirty and not self.loaded_from_robot:
+        elif line.startswith("LTR|"):
+            s = parse_ltr(line)
+            if s:
+                self.on_record_sample(s)
+        elif line.startswith("LTC|"):
             m = parse_ltc(line)
-            if m and m != self.model:
-                self.model = m
+            if not m:
+                return
+            first, changed = self.robot_model is None, m != self.robot_model
+            self.robot_model = m
+            old = program_age(line)
+            if old is not None and old != self.robot_old:
+                self.robot_old, changed = old, True
+            if self.want_pull and not self.dirty:
+                self.want_pull = False
+                self.model = normalize_model(copy.deepcopy(m))
                 self.refresh_all()
                 self.notify("Loaded the robot's settings.", "info")
-            self.loaded_from_robot = True
-            self.update_status()
+            elif changed:
+                self.update_status()
+                if first and not same_settings(m, self.model):
+                    self.notify("The robot's settings differ. Yours were kept.", "warning")
 
     # ── gauge ──
     def scale(self):
         m = self.model
-        vals = [m["limit"], self.live, 0.0] + [l["angle"] for l in m["levels"]] + ([m["start"]] if m["startEnabled"] else [])
+        vals = ([m["limit"], self.live, 0.0] + [l["angle"] for l in m["levels"]] + ([m["start"]] if m["startEnabled"] else [])
+                + [l["drop"] for l in m["levels"] if l.get("drop", -1) >= 0])
         lo, hi = min(vals + [0.0]), max(vals + [10.0])
         span = hi - lo
         return lo - span * 0.02, hi + span * 0.05
@@ -2399,14 +2940,12 @@ class App(tk.Tk):
             sel = i == self.levelIdx
             g.create_line(S(44), yo(lv["angle"]), S(82), yo(lv["angle"]), fill=C.accent, width=S(3) if sel else S(2))
             marks.append((yo(lv["angle"]), f"{lv['name']} {lv['angle']:.0f}°", C.accent if sel else C.muted, sel))
-        for ac in m["actions"]:
-            y = yo(ac["angle"])
-            cx, r = (tx0 + tx1) // 2, S(4)
-            g.create_polygon(cx, y - r, cx + r, y, cx, y + r, cx - r, y, fill=C.warning, outline=C.sunken)
-            marks.append((y, f"Fn {ac['angle']:.0f}° {('up', 'down', 'any')[ac['when']]}", C.warning, False))
+        for i, lv in enumerate(m["levels"]):
+            if lv.get("drop", -1) >= 0:
+                sel = i == self.levelIdx
+                g.create_line(S(44), yo(lv["drop"]), S(82), yo(lv["drop"]), fill=C.success, width=S(2), dash=(2, 2))
+                marks.append((yo(lv["drop"]), f"{lv['name']} drop {lv['drop']:.0f}°", C.success if sel else C.muted, sel))
         gap, ys = S(14), []
-        if len(marks) * gap > bot - top:            # too crowded for this height: keep the important labels
-            marks = [t for t in marks if not t[1].startswith("Fn ")]
         marks.sort(key=lambda t: t[0])
         for y, *_ in marks:
             ys.append(max(y, ys[-1] + gap) if ys else y)

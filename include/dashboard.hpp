@@ -37,6 +37,7 @@ struct State {
     int battery = 0; // percent
     FieldMode fieldMode = PRACTICE;
     bool vexnet = false;
+    bool showDriverMenu = false;
 
     bool stressModalOpen = false;
     std::vector<std::string> stressedMotors; // "L P3  OVER TEMP" etc., shown in the modal
@@ -58,6 +59,7 @@ void render(const State &state);
 // Touch targets (screen coordinates), with a little slop for fingers. These use
 // the layout from the most recent render().
 bool hitVexnetSwitch(int x, int y);
+bool hitDriverMenu(int x, int y);
 bool hitStressDismiss(int x, int y);
 bool hitAutonCard(int x, int y);
 constexpr int PICKER_BACK = -2;

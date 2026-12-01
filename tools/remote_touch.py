@@ -48,6 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import lift_tuner as lt  # noqa: E402  (palette, widgets and the USB helpers)
+from tracking_calibration import CalibrationPanel, parse_odometry
 from vexcom_link import VexcomLink, find_vexcom, is_controller_port  # noqa: E402  (laptop plugged into the controller)
 
 C = lt.C
@@ -71,7 +72,7 @@ TOOL_NAMES = {"PID": "PID TUNING", "PLANNER": "PATH PLANNER", "LIFT": "LIFT TUNE
 HOME_ITEMS = [("DRIVE", "joystick driving"), ("PID TUNING", "angular + lateral"), ("PATH PLANNER", "drive to a point"),
               ("TEST MOTORS", "drivetrain, 2 s each"), ("LIFT TUNER", "levels, combos, angles"),
               ("INTAKE TUNER", "combos on L1 / L2"), ("MOTOR TEMPS", "every motor, live"),
-              ("DISTANCE", "sensor check + calibrate")]
+              ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate")]
 
 
 def hx(c):
@@ -149,6 +150,8 @@ def parse_rui(line):
             d = {k: int(v) for k, v in zip(keys, f[:13])}
             d["footer"] = f[13]
             return screen, d
+        if screen == "ODOM":
+            return screen, parse_odometry(raw)
         return screen, raw
     except ValueError:
         return None
@@ -395,6 +398,10 @@ class Mirror(tk.Canvas):
         self.header("DRIVER MENU", "unknown screen")
 
 
+# how long without a screen update before the link counts as lost; short gaps happen after a run
+SILENCE_LIMIT_S = 6.0
+
+
 # -- links ----------------------------------------------------------------------------------------------
 class Link(lt.SerialLink):
     """The USB link: like the lift tuner's, but it keeps the menu's RUI lines."""
@@ -417,7 +424,7 @@ class Link(lt.SerialLink):
                     if self.debug:
                         print("<", line)
                     self.lines.put(line)
-                elif line.startswith(("PID|", "CSV,")):   # the PID tuner's run stream
+                elif line.startswith(("PID|", "CSV,", "LOG|")):   # PID tuner stream / run recording
                     self.pid_lines.put(line.rstrip("\r\n"))
 
     def send(self, lines):
@@ -452,7 +459,7 @@ class FakeRobot:
             parts = line.split()
             if parts and parts[0] == "TOUCH" and len(parts) == 3:
                 self._tap(int(parts[1]), int(parts[2]))
-            elif parts and parts[0] == "LEAVE" and self.screen in ("TOOL", "DISTANCE", "PLANNER"):
+            elif parts and parts[0] == "LEAVE" and self.screen in ("TOOL", "DISTANCE", "PLANNER", "ODOM"):
                 self.screen = "HOME"
             elif self.screen == "PLANNER":
                 self._planner_line(line)
@@ -468,8 +475,10 @@ class FakeRobot:
                         self.screen = "TEMPS"
                     elif label == "TEST MOTORS":
                         self.screen = "TEST_CONFIRM"
-                    elif label == "DISTANCE":
+                    elif label in ("DISTANCE", "DISTANCE SENSOR"):
                         self.screen = "DISTANCE"
+                    elif label == "ODOM SETUP":
+                        self.screen = "ODOM"
                     elif label == "PATH PLANNER":
                         self.screen = "PLANNER"
                     else:
@@ -573,6 +582,10 @@ class FakeRobot:
             return self._planner_state()
         if s == "DISTANCE":
             return self._distance_line()
+        if s == "ODOM":
+            values = ",".join(["nan"] + ["0"] * 14)
+            return (f"RUI|ODOM|0,{int(time.monotonic() * 1000)},0,0,0,0,nan,nan,nan,nan,nan"
+                    f"|Connect to the brain to calibrate.||{values}|{values}")
         if s == "HOME":
             return "RUI|HOME|" + ";".join(f"{a}~{b}" for a, b in HOME_ITEMS)
         if s == "TEMPS":
@@ -630,11 +643,16 @@ class App(lt.tk.Tk):
         self.title("Remote Touch — Driver Menu")
         self.configure(bg=C.base)
         self.link, self.tuner_proc = None, None
+        self.retry_job = None
         self.screen, self.data, self.last_line, self.last_rui = "WAIT", None, None, 0.0
+        self.last_odom = self.last_odom_ping = 0.0
+        self.odom_online = False
         self.planner = None
         self.pid_tuner = None
+        self._log_backlog = []          # LOG| lines that arrived before the planner window existed
         k = max(1, round(2 * lt.SCALE))
         self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
 
         bar = tk.Frame(self, bg=C.panel)
         bar.grid(row=0, column=0, sticky="ew")
@@ -652,11 +670,12 @@ class App(lt.tk.Tk):
         tk.Frame(bar, bg=C.line, height=1).pack(fill="x")
 
         body = tk.Frame(self, bg=C.base)
-        body.grid(row=1, column=0, padx=lt.S(20), pady=lt.S(16))
+        body.grid(row=1, column=0, padx=lt.S(20), pady=lt.S(16), sticky="nsew")
         self.mirror = Mirror(body, k, self.tap)
         self.mirror.pack()
         self.actions = tk.Frame(body, bg=C.base)
-        self.actions.pack(fill="x", pady=(lt.S(12), 0))
+        self.actions.pack(side="bottom", fill="x", pady=(lt.S(12), 0))
+        self.calibration = CalibrationPanel(body, self.send)
         self.lblScreen = tk.Label(self.actions, text="", bg=C.base, fg=C.muted, font=lt.fnt())
         self.lblScreen.pack(side="left")
         self.btnTuner = lt.Btn(self.actions, "Open lift tuner window", self.open_tuner, icon="go",
@@ -674,6 +693,12 @@ class App(lt.tk.Tk):
         self.mirror.show("WAIT", None)
         self.connect()
         self.after(40, self.poll)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self):
+        # closing this window takes the planner with it, even a hidden one: give it a say first
+        if self.planner is None or self.planner.confirmClose():
+            self.destroy()
 
     # -- link
     def set_conn(self, text, kind):
@@ -682,6 +707,11 @@ class App(lt.tk.Tk):
         lt.paint_dot(self.dotConn, col)
 
     def connect(self):
+        if self.retry_job is not None:
+            self.after_cancel(self.retry_job)
+            self.retry_job = None
+        self.last_odom = 0
+        self.last_line = None
         if self.link:
             self.link.close()
             self.link = None
@@ -707,28 +737,44 @@ class App(lt.tk.Tk):
         if not port:
             self.set_conn("No brain found", "bad")
             self.lblNote.configure(text="Plug in the brain over USB and close pros terminal / the lift tuner. Retrying…", fg=C.danger)
-            self.after(2000, self._retry)
+            self._schedule_retry()
             return
         try:
             vexcom = find_vexcom() if is_controller_port(port) else None
             if is_controller_port(port) and not vexcom:
                 self.set_conn("Controller found, vexcom missing", "bad")
                 self.lblNote.configure(text="The controller's radio needs vexcom.exe (installed with the PROS VS Code extension).", fg=C.danger)
-                self.after(3000, self._retry)
+                self._schedule_retry(3000)
                 return
             self.link = VexcomLink(port, vexcom, self.debug) if vexcom else Link(port, self.debug)
         except Exception as e:
             self.set_conn(f"Can't open {port}", "bad")
             self.lblNote.configure(text=f"{e}  (is another program using the port?)", fg=C.danger)
-            self.after(2000, self._retry)
+            self._schedule_retry()
             return
         self.last_rui = 0.0
-        self.got_line, self.connected_at = False, time.time()
-        self.set_conn(f"Connected to {port}", "ok")
+        self.got_line, self.connected_at = False, time.monotonic()
+        self.set_conn(f"Waiting for robot on {port}", "wait")
+
+    def _schedule_retry(self, delay=2000):
+        if self.retry_job is None:
+            self.retry_job = self.after(delay, self._retry)
 
     def _retry(self):
+        self.retry_job = None
         if self.link is None and not (self.tuner_proc and self.tuner_proc.poll() is None):
             self.connect()
+
+    def _lost_link(self):
+        old, self.link = self.link, None
+        if self.planner is not None:
+            self.planner.connectionLost()
+        if isinstance(old, VexcomLink):
+            old.close(discard_pending=True)
+        else:
+            old.close()
+        self.set_conn("Connection lost — reconnecting", "wait")
+        self._schedule_retry()
 
     def send(self, line):
         if not self.link:
@@ -758,11 +804,9 @@ class App(lt.tk.Tk):
                 self.link.tick()
             if self.link.dead:
                 err = getattr(self.link, "error", None)
-                self.link = None
-                self.set_conn("Connection lost", "bad")
+                self._lost_link()
                 if err:
                     self.lblNote.configure(text=err, fg=C.danger)
-                self.after(2000, self._retry)
             else:
                 try:
                     while True:
@@ -771,43 +815,72 @@ class App(lt.tk.Tk):
                     pass
                 self._pump_pid_lines()
                 if (not self.demo and self.link and not getattr(self, "got_line", True)
-                        and time.time() - getattr(self, "connected_at", time.time()) > 3):
+                        and time.monotonic() - self.connected_at > 3):
                     # The port opened, but not one line has come back: the brain is not talking on it.
                     if len(getattr(self, "cands", [])) > 1:
                         # The brain has two USB ports and only one carries the program's text: try the other.
                         self.cand_idx = (self.cand_idx + 1) % len(self.cands)
-                        self.link.close()
-                        self.link = None
-                        self.connect()
-                        self.lblNote.configure(text=f"Nothing came from the previous port, so this one ({self.cands[self.cand_idx]}) is being tried. "
-                                                    "If every port stays silent: is the program running, and is the new code uploaded?", fg=C.danger)
+                        self._lost_link()
+                        self.lblNote.configure(text="No robot updates on this port. Trying the next available port.", fg=C.danger)
                         return self.after(40, self.poll)
                     self.set_conn("Port open, but the brain is silent", "wait")
                     self.lblNote.configure(text="Is the brain running this program (not just powered on)? Is the new code uploaded? "
                                                 "Is VEXNET field control on? Retrying every 3 s.", fg=C.danger)
-                    self.connected_at = time.time()
-                if not self.demo and self.link and self.last_rui and time.time() - self.last_rui > 2.5:
+                    self.connected_at = time.monotonic()
+                    if self.planner is not None and self.screen == "PLANNER":
+                        self._lost_link()
+                if not self.demo and self.link and self.last_rui and time.monotonic() - self.last_rui > SILENCE_LIMIT_S:
+                    if self.planner is not None and self.screen == "PLANNER":
+                        self._lost_link()
+                        return self.after(40, self.poll)
                     self.set_conn("Connected, but the menu is not open", "wait")
                     self.lblNote.configure(text="Hold DPAD-LEFT on the controller as driver control starts.", fg=C.muted)
                     self.last_rui = 0.0
+        if self.screen == "ODOM":
+            now = time.monotonic()
+            live = self.link is not None and now - self.last_odom < 1.0
+            if live and self.data["token"] and self.data["compatible"] and now - self.last_odom_ping >= 0.35:
+                self.send(f"OC {self.data['token']} PING")
+                self.last_odom_ping = now
+            if live != self.odom_online:
+                self.odom_online = live
+                self.calibration.update_state(self.data, live)
         self.after(40, self.poll)
 
     def on_line(self, line):
         parsed = parse_rui(line)
         if not parsed:
             return
-        self.last_rui = time.time()
+        self.last_rui = time.monotonic()
         self.got_line = True
         self._to_planner(parsed)
         self._to_pid_tuner(parsed)
         if self.link:
             self.set_conn(f"Connected to {getattr(self.link, 'port', 'brain')}" if not self.demo else "Demo robot", "ok")
+        screen, data = parsed
+        if screen == "ODOM" and line != self.last_line:
+            self.last_odom = time.monotonic()
+            if data["token"] and data["compatible"] and (self.screen != "ODOM" or self.data["token"] != data["token"]):
+                self.send(f"OC {data['token']} PING")
+                self.last_odom_ping = self.last_odom
+            self.odom_online = True
+            self.calibration.update_state(data, True)
         if line == self.last_line:
             return
         self.last_line = line
+        old_screen = self.screen
         self.screen, self.data = parsed
-        self.mirror.show(self.screen, self.data)
-        self.update_actions()
+        if screen == "ODOM":
+            if old_screen != screen:
+                self.mirror.pack_forget()
+                self.calibration.pack(fill="both", expand=True, after=self.actions)
+        else:
+            if old_screen == "ODOM":
+                self.calibration.pack_forget()
+                self.mirror.pack(after=self.actions)
+            self.mirror.show(screen, data)
+        if old_screen != screen or screen != "ODOM":
+            self.update_actions()
 
     # -- the PID tuner window (tools/pid_tuner.py, debi's) --
     def _to_pid_tuner(self, parsed):
@@ -841,7 +914,15 @@ class App(lt.tk.Tk):
         try:
             while True:
                 line = lines.get_nowait()
-                if self.pid_tuner is not None:
+                if line.startswith("LOG|"):             # the robot's recording of a run (run_log.cpp)
+                    if self.last_rui:                   # still talking: not a lost link
+                        self.last_rui = time.monotonic()
+                    if self.planner is not None:
+                        self.planner.feedLogLine(line)
+                    else:
+                        self._log_backlog.append(line)
+                        del self._log_backlog[:-1500]
+                elif self.pid_tuner is not None:
                     self.pid_tuner.feedLine(line)
         except queue.Empty:
             pass
@@ -858,6 +939,9 @@ class App(lt.tk.Tk):
             self.planner = PlannerWindow(self, PlannerLink(self))
             self.planner.onReconnect = self.connect
             self.planner.bind("<Destroy>", lambda e: setattr(self, "planner", None) if e.widget is self.planner else None)
+            for line in self._log_backlog:
+                self.planner.feedLogLine(line)
+            self._log_backlog = []
         if self.planner is None:
             return
         if screen == "PLANNER":
@@ -881,11 +965,13 @@ class App(lt.tk.Tk):
         self.lblScreen.configure(text=labels.get(self.screen, ""))
         self.btnLeave.pack_forget()
         self.btnTuner.pack_forget()
-        if self.screen in ("TOOL", "DISTANCE", "PLANNER", "PID_TUNER"):
+        if self.screen in ("TOOL", "DISTANCE", "PLANNER", "PID_TUNER", "ODOM"):
             self.btnLeave.pack(side="right")
             if self.data in ("LIFT", "INTAKE"):
                 self.btnTuner.pack(side="right", padx=(0, lt.S(8)))
-        self.lblNote.configure(text="Click the picture like the brain's touchscreen.", fg=C.muted)
+        note = ("Calibration saves to src/main.cpp. Controller B also stops a trial."
+                if self.screen == "ODOM" else "Click the picture like the brain's touchscreen.")
+        self.lblNote.configure(text=note, fg=C.muted)
 
 
 def main():

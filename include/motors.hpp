@@ -8,6 +8,7 @@
 #include "pros/imu.hpp"
 #include "pros/motors.hpp"
 #include "pros/rotation.hpp"
+#include "tracking_calibration.hpp"
 
 // ─── Motors ──────────────────────────────────────────────────────────────────
 extern pros::MotorGroup left_motor_group;
@@ -38,8 +39,8 @@ public:
   double rawRotation() const { return pros::Imu::get_rotation(); } // unscaled, for calibration
 };
 extern ScaledImu imu;
-extern pros::Rotation verticalRotation;   // port 1 (reversed)
-extern pros::Rotation horizontalRotation; // port 20 (reversed)
+extern CalibratedRotation verticalRotation;
+extern CalibratedRotation horizontalRotation;
 extern pros::Controller controller;
 
 // ─── LemLib chassis ──────────────────────────────────────────────────────────

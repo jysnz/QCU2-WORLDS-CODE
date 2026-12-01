@@ -1,0 +1,37 @@
+RUN REPORT  #1  plan  DONE  1.98 s  (99 samples every 20 ms)
+start pose (0.1, -57.2) -0.0 deg   end pose (-0.5, -52.3) -56.3 deg
+
+SENSOR CHECK (the IMU and both rotation sensors against the drive motors, every 20 ms of the run)
+  IMU                                          ok
+  forward wheel (vertical rotation sensor)     ok
+  sideways wheel (horizontal rotation sensor)  LOOKS WRONG, see below
+  drive motors over the run: left 13 in, right 14 in (get_position: left -0.5, right 34.2; encoder units 1 / 2; gearing 1 / 1)
+  IMU drift correction: +0.000 deg/s at the start, +0.000 at the end; it took +0.00 deg off the heading during this run
+  turning: IMU -56.4 deg in total, drive wheels -72.5
+  driving: forward tracking wheel 5.0 in, drive motors 5.9 in; most the robot tipped 1.3 deg
+  per step:   turn IMU / wheels (deg)   forward wheel / motors (in)   slid sideways (in)   tilt (deg)
+   step 0 moveToPose          -56.0 /  -72.6        +5.0 /   +5.9      -3.9      1.3   <-- sideways
+  LOOKS WRONG:
+   - step 0 moveToPose: odometry took 3.9 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+
+STEPS (end error = robot vs the simulator when the next step began)
+    0 moveToPose        0.00 s + 1.95 s   end error 16.2 in  +33.4 deg
+    1 waitUntilDone     1.95 s + 0.00 s
+    2 shootToGoal       1.95 s + 0.03 s
+
+EVENTS
+    0.00 s  step   0  step 0 begin                                 (0.1, -57.2) -0.0 deg
+    0.30 s  step   0  drv L -6.9V rpm -66..-53 1943mA 50C m1       (1.3, -57.5) -20.7 deg
+    0.30 s  step   0  drv R 6.4V rpm 0..47 1932mA 50C m1           (1.3, -57.5) -20.7 deg
+    0.60 s  step   0  drv L 0.5V rpm -14..-7 588mA 50C m1          (2.3, -56.7) -39.4 deg
+    0.60 s  step   0  drv R 4.1V rpm 0..35 1178mA 50C m1           (2.3, -56.7) -39.4 deg
+    0.90 s  step   0  drv L 1.7V rpm 23..27 296mA 50C m1           (1.8, -55.5) -43.9 deg
+    0.90 s  step   0  drv R 4.0V rpm 0..15 1559mA 50C m1           (1.8, -55.5) -43.9 deg
+    1.20 s  step   0  drv L -1.4V rpm -19..-4 369mA 50C m1         (1.0, -54.5) -46.3 deg
+    1.20 s  step   0  drv R 3.6V rpm 0..29 1679mA 50C m1           (1.0, -54.5) -46.3 deg
+    1.50 s  step   0  drv L -0.1V rpm 4..8 470mA 50C m1            (0.4, -53.5) -51.2 deg
+    1.50 s  step   0  drv R 4.4V rpm 0..29 1422mA 50C m1           (0.4, -53.5) -51.2 deg
+    1.80 s  step   0  drv L 0.6V rpm 6..12 199mA 50C m1            (-0.3, -52.6) -55.0 deg
+    1.80 s  step   0  drv R 2.9V rpm 5..53 1591mA 50C m1           (-0.3, -52.6) -55.0 deg
+    1.95 s  step   1  step 1 begin                                 (-0.5, -52.4) -56.1 deg
+    1.95 s  step   2  step 2 begin                                 (-0.5, -52.4) -56.1 deg

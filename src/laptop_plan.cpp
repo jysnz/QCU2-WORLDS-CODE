@@ -5,17 +5,21 @@
 #include "laptop_plan.hpp"
 #include "canvas.hpp"
 #include "driver_menu.hpp"
+#include "fieldctl/fieldctl.hpp"
 #include "functions.hpp"
+#include "lift_tuning.hpp"
 #include "motors.hpp"
 #include "path_planner.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
+#include "run_log.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -26,7 +30,8 @@ const std::uint32_t RED = 0xFF4D4D, GRAY = 0x777777, AXIS = 0x2D2D38, FOOTER_BG 
 
 enum Kind {
     TURN_HDG = 0, TURN_PT, SWING_HDG, SWING_PT, MOVE_PT, MOVE_POSE, WAIT, SET_POSE, WAIT_DONE,
-    LIFT_LEVEL, CLAW, HOME_LIFT, GO_PIN, SHOOT, AUTO_GRAB, SHOOT_AT, ODOM_RESET, KIND_COUNT
+    LIFT_LEVEL, CLAW, HOME_LIFT, GO_PIN, SHOOT, AUTO_GRAB, SHOOT_AT, ODOM_RESET, LIFT_COMBO, HOME_CLAW_ARM,
+    PIN_PICKUP, LIFT_WAIT, KIND_COUNT
 };
 enum Status { IDLE = 0, RUNNING = 1, DONE = 2, CANCELLED = 3 };
 
@@ -39,7 +44,7 @@ struct Step {
     float maxSpeed = 127, minSpeed = 0, earlyExit = 0, lead = 0.6f, drift = 0;
 };
 
-const size_t kMaxSteps = 80;
+const size_t kMaxSteps = 320; // (a Go to matchload with cycles is about 18 steps a cycle)
 const int kMaxTrail = 120;       // points sent to the laptop (the trail is thinned to this)
 const size_t kStoredTrail = 1200;
 
@@ -48,6 +53,8 @@ pros::Mutex mtx;
 std::vector<Step> steps;
 int runRequest = -2;             // -2 none, -1 all, >= 0 that block
 bool stopRequest = false, poseRequest = false, homeRequest = false;
+bool homing = false;
+std::optional<lemlib::Pose> resetPose;
 float reqX = 0, reqY = 0, reqTheta = 0;
 int driveL = 0, driveR = 0;
 std::uint32_t driveAt = 0;
@@ -80,7 +87,11 @@ bool sleepOrCancel(int ms) {
     return cancelRun;
 }
 
-// Runs one block. Motions are issued async (like the exported code); waitUntilDone blocks until they finish.
+// Keep the worker on the current block while its motion is active.
+void waitForPlannerMotion() {
+    while (chassis.isInMotion() && !cancelRun && !workerExit) pros::delay(10);
+}
+
 void runStep(const Step &s) {
     switch (s.kind) {
     case TURN_HDG:
@@ -107,24 +118,51 @@ void runStep(const Step &s) {
                               .minSpeed = s.minSpeed, .earlyExitRange = s.earlyExit},
                              true);
         break;
-    case MOVE_PT:  // (the planner's slow-down ramp fields are not used on this robot)
+    case MOVE_PT:
         chassis.moveToPoint(s.x, s.y, s.timeoutMs,
                             {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
-                             .earlyExitRange = s.earlyExit},
-                            true);
+                             .earlyExitRange = s.earlyExit}, false);
         break;
     case MOVE_POSE:
         chassis.moveToPose(s.x, s.y, s.theta, s.timeoutMs,
-                           {.forwards = s.forwards, .horizontalDrift = s.drift, .lead = s.lead, .maxSpeed = s.maxSpeed,
-                            .minSpeed = s.minSpeed, .earlyExitRange = s.earlyExit},
-                           true);
+                           {.forwards = s.forwards, .horizontalDrift = s.drift, .lead = s.lead,
+                            .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed, .earlyExitRange = s.earlyExit}, false);
         break;
     case WAIT: sleepOrCancel(s.timeoutMs); break;
     case SET_POSE: chassis.setPose(s.x, s.y, s.theta); break;
-    case WAIT_DONE: chassis.waitUntilDone(); break;
+    case WAIT_DONE: waitForPlannerMotion(); break;
+    case LIFT_LEVEL: liftRunLevel(s.dirIdx, s.drift > 0.5f, s.sideIdx != 0, s.timeoutMs); break;
+    case LIFT_COMBO: liftRunCombo(s.dirIdx, s.sideIdx != 0); break;
     case CLAW: setClawPiston(s.sideIdx == 0); break; // sideIdx 0 = extend (on), 1 = retract (off)
-    case HOME_LIFT: homeLift(); break;
+    case SHOOT: shootToGoal(s.timeoutMs); break;
+    case HOME_LIFT: // sideIdx 1 = carry on while it comes down
+        if (s.sideIdx == 1) liftHomeAsync([] { return cancelRun.load() || workerExit.load(); });
+        else homeLift(true, [] { return cancelRun.load() || workerExit.load(); });
+        break;
+    case HOME_CLAW_ARM: homeLiftArm([] { return cancelRun.load() || workerExit.load(); }); break;
+    case GO_PIN:
+        if (!goToPin(s.x, s.y, s.dirIdx, s.timeoutMs, int(s.maxSpeed), s.forwards,
+                     s.earlyExit, s.drift, s.lead, s.sideIdx & 1, !(s.sideIdx & 2),
+                     !(s.sideIdx & 4), s.sideIdx & 8, s.minSpeed,
+                     [] { return cancelRun.load() || workerExit.load(); }))
+            cancelRun = true;
+        break;
+    case PIN_PICKUP: // sideIdx bits: 1 = fed by the intake, 2 = no claw sensor, 4 = stop the run if no pin,
+                     // 8 = drive off without waiting for the lift's raise
+        if (!pinPickup(s.sideIdx & 1, s.timeoutMs, !(s.sideIdx & 2), s.sideIdx & 4, !(s.sideIdx & 8),
+                       [] { return cancelRun.load() || workerExit.load(); }))
+            cancelRun = true;
+        break;
+    case LIFT_WAIT:
+        if (!liftWaitDone(s.timeoutMs, [] { return cancelRun.load() || workerExit.load(); }))
+            cancelRun = true;
+        break;
     default: skipped++; break; // hardware this robot does not have
+    }
+    if (s.kind >= TURN_HDG && s.kind <= SWING_PT) {
+        // Give the async LemLib motion task a tick to start, as in debi's runner.
+        pros::delay(10);
+        waitForPlannerMotion();
     }
 }
 
@@ -134,31 +172,45 @@ void workerTask(void *) {
         int req;
         std::vector<Step> plan;
         mtx.take();
-        req = runRequest;
+        req = homing || homeRequest ? -2 : runRequest;
         if (req != -2) {
             runRequest = -2;
             plan = steps;
             trail.clear();
+            cancelRun = false;
+            skipped = 0;
+            status = RUNNING;
         }
         mtx.give();
         if (req == -2) {
             pros::delay(10);
             continue;
         }
-        cancelRun = false;
-        skipped = 0;
-        status = RUNNING;
         int first = req < 0 ? 0 : req, last = req < 0 ? (int)plan.size() - 1 : std::min(req, (int)plan.size() - 1);
         bool cancelled = false;
+        runlog::begin(req < 0 ? "plan" : "step"); // recorded; sent to the laptop when the run ends
         for (int i = first; i <= last && i < (int)plan.size(); i++) {
             if (cancelRun || workerExit) { cancelled = true; break; }
             curBlock = i;
+            runlog::setStep(i);
+            runlog::event("step %d begin", i);
             runStep(plan[i]);
         }
         if (cancelRun || workerExit) cancelled = true;
-        if (cancelled) chassis.cancelAllMotions();
+        if (cancelled) {
+            chassis.cancelAllMotions();
+            runlog::event("cancelled");
+        }
+        runlog::end(cancelled ? "CANCELLED" : "DONE");
         status = cancelled ? CANCELLED : DONE;
     }
+}
+
+bool homingCancelled() {
+    mtx.take();
+    const bool stop = stopRequest;
+    mtx.give();
+    return stop || pros::competition::is_disabled() || !fieldctl::driverAllowed();
 }
 
 // -- drawing --
@@ -234,7 +286,7 @@ void laptopPlanHandleLine(const char *line) {
             int k, fwd;
             if (std::sscanf(rest + 4, "%d %f %f %f %d %d %d %d %f %f %f %f %f", &k, &s.x, &s.y, &s.theta, &s.timeoutMs, &fwd,
                             &s.dirIdx, &s.sideIdx, &s.maxSpeed, &s.minSpeed, &s.earlyExit, &s.lead, &s.drift) == 13) {
-                s.kind = std::clamp(k, 0, (int)KIND_COUNT - 1);
+                s.kind = k >= 0 && k < KIND_COUNT ? k : KIND_COUNT;
                 s.forwards = fwd != 0;
                 mtx.take();
                 if (steps.size() < kMaxSteps && status != RUNNING) steps.push_back(s);
@@ -249,6 +301,7 @@ void laptopPlanHandleLine(const char *line) {
         } else if (std::strncmp(rest, "STOP", 4) == 0) {
             mtx.take();
             stopRequest = true;
+            runRequest = -2;
             mtx.give();
         }
     } else if (std::strncmp(line, "POSE ", 5) == 0) {
@@ -272,8 +325,11 @@ void laptopPlanHandleLine(const char *line) {
             mtx.give();
         }
     } else if (std::strncmp(line, "ROBOT HOME", 10) == 0) {
+        float x, y, theta;
+        const bool reset = std::sscanf(line + 10, "%f %f %f", &x, &y, &theta) == 3;
         mtx.take();
         homeRequest = true;
+        resetPose = reset ? std::optional<lemlib::Pose>{lemlib::Pose(x, y, theta)} : std::nullopt;
         mtx.give();
     }
     // NOP, LOG NEED ... and anything else: nothing to do.
@@ -284,13 +340,15 @@ void laptopPlanScreen() {
     cancelRun = false;
     mtx.take();
     runRequest = -2;
-    stopRequest = poseRequest = homeRequest = driveActive = false;
+    stopRequest = poseRequest = homeRequest = driveActive = homing = false;
+    resetPose.reset();
     trail.clear();
     mtx.give();
     pros::Task worker(workerTask, nullptr, "laptop plan");
 
     std::uint32_t lastDraw = 0, lastTrail = 0;
     bool wasTouched = true;
+    bool drivingNow = false;
     while (true) {
         std::uint32_t now = pros::millis();
         if (driverMenuLeaveRequested()) break;
@@ -319,25 +377,50 @@ void laptopPlanScreen() {
         int dl, dr;
         bool drive;
         mtx.take();
-        stop = stopRequest;
+        const bool running = status == RUNNING;
+        stop = stopRequest || (homeRequest && running);
+        if (stopRequest) {
+            homeRequest = false;
+            resetPose.reset();
+        }
         stopRequest = false;
         doPose = poseRequest;
         poseRequest = false;
         px = reqX;
         py = reqY;
         pt = reqTheta;
-        doHome = homeRequest;
-        homeRequest = false;
+        doHome = homeRequest && !running;
+        if (doHome) {
+            homeRequest = false;
+            homing = true;
+            driveActive = false;
+            if (resetPose) {
+                doPose = true;
+                px = resetPose->x;
+                py = resetPose->y;
+                pt = resetPose->theta;
+                resetPose.reset();
+                steps.clear();
+                runRequest = -2;
+                curBlock = -1;
+                status = IDLE;
+            }
+        }
         drive = driveActive && now - driveAt < 400;
         if (driveActive && !drive) driveActive = false;
         dl = driveL;
         dr = driveR;
         mtx.give();
 
-        bool running = status == RUNNING;
         if (stop && running) {
             cancelRun = true;
             chassis.cancelAllMotions();
+        }
+        if (doHome) {
+            left_motor_group.move(0);
+            right_motor_group.move(0);
+            setClawPiston(false);
+            drivingNow = false;
         }
         if (doPose && !running) {
             chassis.setPose(px, py, pt);
@@ -345,12 +428,14 @@ void laptopPlanScreen() {
             trail.clear();
             mtx.give();
         }
-        if (doHome && !running) {
-            setClawPiston(true);
-            homeLift(); // blocks for a second or two
-        }
-        if (!running) {
-            static bool drivingNow = false;
+        if (doHome) {
+            homeLift(true, homingCancelled);
+            homeLiftArm(homingCancelled);
+            mtx.take();
+            driveActive = false;
+            homing = false;
+            mtx.give();
+        } else if (!running) {
             if (drive) {
                 left_motor_group.move(dl);
                 right_motor_group.move(dr);

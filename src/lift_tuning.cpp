@@ -1,29 +1,36 @@
 // -----------------------------------------------------------------------------
 // LIFT TUNING -- see include/lift_tuning.hpp for what it is. This file has:
-//   1. the settings (defaults + SD card file + the text commands that edit them)
+//   1. the settings (built into the code, plus the text commands that edit them)
 //   2. the executor: motor / piston steps, scoring combos, angle functions
 //   3. the on-robot LIFT TUNER (brain screen + controller + laptop link)
 //
 // LAPTOP LINK (tools/lift_tuner.py). Lines on the same USB cable `pros terminal`
 // uses, newline terminated:
 //   (sent on a tuner screen, and anywhere else while the laptop window is open: it sends LT PING)
-//   robot -> laptop  LTL|live,goalActive,sel,curLevel,comboRunning,saved   every 150 ms
+//   robot -> laptop  LTL|live,goalActive,sel,curLevel,comboRunning,saved,<angle of each motor>   every 150 ms
+//                      motor angles in LiftDevice order: left drive, right drive, intake, lift, claw arm
 //                    LTC|startEn,start,limit|<combo>;..|<level>;..|<act>;..  every 1 s / on change
-//                      combo = name:<step>/<step>..   step = delay,dev,cmd,speed,dur
-//                      level = name:angle:comboIndex (-1 = none)
+//                      combo = name:<step>/<step>..   step = delay,dev,cmd,speed,dur,mode,angle,async
+//                      level = name:angle:comboIndex:dropAngle:dropComboIndex (-1 = none)
 //                      act   = angle,when,delay,dev,cmd,speed,dur,combo,button,mode
 //                              (combo -1 = use the single step; button 0 = none; mode 0 hold / 1 tap)
 //   laptop -> robot  LT PING (every 500 ms)
 //                    LT BEGIN | LT START en deg | LT LIMIT deg | LT CLEAR
-//                    LT COMBO name | LT STEP delay dev cmd speed dur  (to the last combo)
-//                    LT LEVEL angle name comboIndex
+//                    LT COMBO name | LT STEP delay dev cmd speed dur [mode angle async]  (to the last combo)
+//                    LT LEVEL angle name comboIndex [dropAngle dropComboIndex]
 //                    LT ACT angle when dev cmd speed dur [combo button mode] | LT APPLY
-//                    (the last three are optional so older SD files and tools still load)
+//                    (the last three are optional so older tools still load)
 //                    LT INTK button trigger combo   (trigger 0 pressed / 1 released)
 //   LTC has a sixth section after the actions: intake = button,trigger,combo;..
-//                    LT GO deg | LT JOG deg | LT STOP | LT SAVE
-//                    LT TESTACT i | LT TESTCOMBO i | LT TESTSTEP level step | LT RUNLEVEL i
-// The SD file (/usd/lift_tuning.txt) is just the BEGIN..APPLY lines, replayed at boot.
+//                    LT GO deg | LT JOG deg | LT STOP
+//                    LT ZERO   call the lift's present angle 0; nothing moves (works on any screen)
+//                    LT REC 1 / LT REC 0   start / end recording the controller (a tuner screen must be open)
+//   while recording  LTR|seq,ms,recording,buttons,liftAngle,clawAngle,clawPiston,orientPiston
+//   robot -> laptop  one line at the start, one on every change, and a last one with recording = 0.
+//                    buttons is a bit mask: 1 R1, 2 R2, 4 X, 8 A, 16 L1, 32 L2. The laptop makes the combo.
+//                    LT TESTACT i | LT TESTCOMBO i | LT TESTSTEP level step | LT RUNLEVEL i | LT RUNDROP i
+// No SD card: the settings are the ones in the code (the LIFT-TUNING block below, written by the laptop
+// tool). What LT APPLY sends lasts until the program restarts.
 // -----------------------------------------------------------------------------
 
 #include "lift_tuning.hpp"
@@ -33,6 +40,7 @@
 #include "motors.hpp"
 #include "pros/rtos.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cmath>
 #include <cstdint>
@@ -52,11 +60,17 @@ static void defaultTuning(LiftTuning &t) {
     t.startEnabled = false;
     t.startPosition = 0.0;
     t.forwardLimit = 1714.4;
-    t.comboCount = 0;
-    t.levelCount = 3;
-    t.levels[0] = {"Low", 150.0, -1};
-    t.levels[1] = {"Mid", 400.0, -1};
-    t.levels[2] = {"High", 700.0, -1};
+    t.comboCount = 2;
+    t.combos[0] = {"armstall_up", 3, {{0, 4, 1, 100, 700, 0, 0, 0}, {0, 6, 3, 100, 500, 0, 0, 0}, {0, 4, 1, 100, 500, 3, 0, 0}}};
+    t.combos[1] = {"arm_stall_d", 3, {{0, 4, 0, 100, 200, 0, 0, 0}, {0, 6, 4, 100, 500, 0, 0, 0}, {0, 4, 0, 100, 500, 3, 0, 0}}};
+    t.levelCount = 7;
+    t.levels[0] = {"Level1", 0.0, -1, -1.0, -1};
+    t.levels[1] = {"Level2", 713.2, -1, 426.2, -1};
+    t.levels[2] = {"Level3", 1236.0, -1, 890.6, -1};
+    t.levels[3] = {"Level4", 1721.0, -1, 1424.6, -1};
+    t.levels[4] = {"Level5", 359.4, 0, 32.4, -1};
+    t.levels[5] = {"Level6", 967.2, 0, 645.0, -1};
+    t.levels[6] = {"Level7", 1443.2, 0, 1190.0, -1};
     t.actionCount = 0;
     t.intakeCount = 0;
     // LIFT-TUNING-END
@@ -74,6 +88,11 @@ static void sanitizeStep(LiftStep &s) {
     s.speed = std::clamp(s.speed, 1, 200);
     s.durationMs = std::clamp(s.durationMs, 50, 10000);
     s.delayMs = std::clamp(s.delayMs, 0, 20000);
+    s.mode = std::clamp(s.mode, 0, (int)LIFT_RUN_STALL);
+    if (isPiston(s.device) || s.cmd == LIFT_CMD_STOP) s.mode = LIFT_RUN_TIME;
+    s.angle = std::clamp(s.angle, -100000, 100000);
+    if (s.device == LIFT_DEV_LIFT) s.angle = std::max(s.angle, (int)LIFT_FLOOR_DEG);
+    s.async = s.async != 0;
 }
 
 static void sanitizeTuning(LiftTuning &t) {
@@ -90,6 +109,8 @@ static void sanitizeTuning(LiftTuning &t) {
     for (int i = 0; i < t.levelCount; i++) {
         t.levels[i].name[sizeof(t.levels[i].name) - 1] = 0;
         if (t.levels[i].combo < 0 || t.levels[i].combo >= t.comboCount) t.levels[i].combo = -1;
+        if (!(t.levels[i].dropAngle >= 0)) t.levels[i].dropAngle = -1;
+        if (t.levels[i].dropCombo < 0 || t.levels[i].dropCombo >= t.comboCount) t.levels[i].dropCombo = -1;
     }
     for (int i = 0; i < t.actionCount; i++) {
         t.actions[i].when = std::clamp(t.actions[i].when, 0, 2);
@@ -128,19 +149,31 @@ static bool parseSettingLine(const char *line, LiftTuning &t) {
             cb = LiftCombo{};
             snprintf(cb.name, sizeof(cb.name), "%s", cname);
         }
-    } else if (sscanf(line, "LT LEVEL %lf %11s %d", &x, name, &a) >= 2) {
-        if (sscanf(line, "LT LEVEL %lf %11s %d", &x, name, &a) < 3) a = -1;
+    } else if (sscanf(line, "LT LEVEL %lf %11s", &x, name) == 2) {
+        // angle name [combo [dropAngle dropCombo]] -- older files stop earlier
+        double dropAngle = -1;
+        a = -1;
+        b = -1;
+        const int n = sscanf(line, "LT LEVEL %lf %11s %d %lf %d", &x, name, &a, &dropAngle, &b);
         if (t.levelCount < LIFT_MAX_LEVELS) {
             LiftLevel &l = t.levels[t.levelCount++];
             l = LiftLevel{};
             snprintf(l.name, sizeof(l.name), "%s", name);
             l.angle = x;
             l.combo = a;
+            if (n >= 5) {
+                l.dropAngle = dropAngle;
+                l.dropCombo = b;
+            }
         }
     } else if (sscanf(line, "LT STEP %d %d %d %d %d", &a, &b, &c, &d, &e) == 5) {
+        // run mode, angle, async: older files and tools stop earlier
+        const int extra = sscanf(line, "LT STEP %*d %*d %*d %*d %*d %d %d %d", &f, &g, &h);
+        if (extra < 2) f = g = 0;
+        if (extra < 3) h = 0;
         if (t.comboCount > 0 && t.combos[t.comboCount - 1].stepCount < LIFT_MAX_STEPS) {
             LiftCombo &cb = t.combos[t.comboCount - 1];
-            cb.steps[cb.stepCount++] = LiftStep{a, b, c, d, e};
+            cb.steps[cb.stepCount++] = LiftStep{a, b, c, d, e, f, g, h};
         }
     } else if (strncmp(line, "LT ACT ", 7) == 0) {
         // angle when dev cmd speed dur  [combo button mode]  -- the last three are optional
@@ -162,59 +195,11 @@ static bool parseSettingLine(const char *line, LiftTuning &t) {
     return true;
 }
 
-static void writeSettings(FILE *f, const LiftTuning &t) {
-    fprintf(f, "LT BEGIN\nLT CLEAR\nLT START %d %.2f\nLT LIMIT %.2f\n", t.startEnabled ? 1 : 0, t.startPosition, t.forwardLimit);
-    for (int i = 0; i < t.comboCount; i++) {
-        const LiftCombo &cb = t.combos[i];
-        fprintf(f, "LT COMBO %s\n", cb.name);
-        for (int j = 0; j < cb.stepCount; j++) {
-            const LiftStep &s = cb.steps[j];
-            fprintf(f, "LT STEP %d %d %d %d %d\n", s.delayMs, s.device, s.cmd, s.speed, s.durationMs);
-        }
-    }
-    for (int i = 0; i < t.levelCount; i++) fprintf(f, "LT LEVEL %.2f %s %d\n", t.levels[i].angle, t.levels[i].name, t.levels[i].combo);
-    for (int i = 0; i < t.actionCount; i++) {
-        const LiftAction &a = t.actions[i];
-        fprintf(f, "LT ACT %.2f %d %d %d %d %d %d %d %d\n", a.angle, a.when, a.step.device, a.step.cmd, a.step.speed,
-                a.step.durationMs, a.combo, a.button, a.mode);
-    }
-    for (int i = 0; i < t.intakeCount; i++) fprintf(f, "LT INTK %d %d %d\n", t.intake[i].button, t.intake[i].trigger, t.intake[i].combo);
-    fprintf(f, "LT APPLY\n");
-}
-
-static const char *const kSdPath = "/usd/lift_tuning.txt";
-
-static bool saveToSd() {
-    FILE *f = fopen(kSdPath, "w");
-    if (!f) return false;
-    mtx.take();
-    LiftTuning snap = cfg;
-    mtx.give();
-    writeSettings(f, snap);
-    fclose(f);
-    return true;
-}
-
 void liftTuningLoad() {
-    LiftTuning t;
+    static LiftTuning t; // static: too big for the stack
     defaultTuning(t);
     sanitizeTuning(t);
     cfg = t;
-    FILE *f = fopen(kSdPath, "r");
-    if (!f) return;
-    LiftTuning edit = cfg;
-    char line[160];
-    bool applied = false;
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "LT BEGIN", 8) == 0) edit = cfg;
-        else if (strncmp(line, "LT APPLY", 8) == 0) {
-            sanitizeTuning(edit);
-            cfg = edit;
-            applied = true;
-        } else parseSettingLine(line, edit);
-    }
-    fclose(f);
-    (void)applied;
 }
 
 double liftTuningForwardLimit() { return cfg.forwardLimit; }
@@ -224,6 +209,11 @@ struct MotorSlot {
     bool active = false;
     uint32_t until = 0;
     int velocity = 0;
+    int mode = LIFT_RUN_TIME;
+    int target = 0; // LIFT_RUN_ANGLE
+    uint32_t started = 0;    // LIFT_RUN_STALL
+    uint32_t stillSince = 0; // LIFT_RUN_STALL: when it stopped turning, 0 = it is turning
+    uint32_t run = 0;        // which step started this: tells it apart from a later one on the same motor
 };
 static MotorSlot slots[LIFT_FIRST_PISTON];
 
@@ -242,18 +232,73 @@ static int curLevel = -1;
 static bool targetActive = false;
 static double targetAngle = 0;
 static uint32_t targetSetMs = 0;
-static bool comboOnArrival = false;
+static int arrivalCombo = -1; // plays when the lift gets to targetAngle
+static bool releaseOnArrival = false; // going to a drop position: the claw opens there
+static const double ARRIVED_DEG = 8.0;
 
+// Where a list of steps has got to.
+struct Playback {
+    int next = 0;
+    uint32_t at = 0;     // when step `next` may start (once nothing is being waited for)
+    int waitDevice = -1; // the motor of a non-async step that has not finished yet, -1 = none
+    uint32_t waitRun = 0;
+};
 struct Combo {
     bool active = false;
-    int level = -1;
-    int next = 0;
-    uint32_t fireAt = 0;
+    int level = -1; // index into cfg.combos
+    Playback play;
 };
 static Combo combo;
 static double lastPos = 0;
 
-static void runStep(LiftStep s, uint32_t nowMs) {
+static const uint32_t ANGLE_TIMEOUT_MS = 10000; // an angle step that cannot get there gives up
+static const double ANGLE_DONE_DEG = 3.0;
+
+// A motor's angle as an ANGLE step sees it, so a captured angle can be used as a target as it is.
+static double motorAngleDeg(int dev) { return dev == LIFT_DEV_LIFT ? liftPositionDeg() : motorFor(dev)->get_position(); }
+
+static void sendState(double live, bool goalActive, int sel, int level, bool comboRunning) {
+    double a[LIFT_FIRST_PISTON];
+    for (int d = 0; d < LIFT_FIRST_PISTON; d++) a[d] = motorAngleDeg(d);
+    static_assert(LIFT_FIRST_PISTON == 5, "update the LTL format");
+    // the 0 was "saved to SD card"; it stays so that the fields after it keep their places
+    printf("LTL|%.2f,%d,%d,%d,%d,0,%.1f,%.1f,%.1f,%.1f,%.1f\n", live, goalActive ? 1 : 0, sel, level, comboRunning ? 1 : 0,
+           a[0], a[1], a[2], a[3], a[4]);
+}
+
+static const uint32_t STALL_GRACE_MS = 300;   // time to get going: not turning yet is not a stall
+static const uint32_t STALL_HOLD_MS = 150;    // not turning for this long = stalled
+static const uint32_t STALL_TIMEOUT_MS = 5000; // never stalled: give up
+static const double STALL_RPM = 5.0;
+
+// True once a stall step's motor has stopped turning. `commanded` is the speed it is being told to run at.
+static bool hasStalled(int dev, MotorSlot &slot, int commanded, uint32_t nowMs) {
+    if (nowMs - slot.started < STALL_GRACE_MS) return false;
+    double fastest = 0; // every motor of the group must have stopped; unplugged ones read a huge number
+    if (dev == LIFT_DEV_CLAW_ARM) {
+        const double v = claw_arm.get_actual_velocity();
+        if (std::isfinite(v) && std::fabs(v) < 1000.0) fastest = std::fabs(v);
+    } else {
+        pros::MotorGroup &group = dev == LIFT_DEV_LEFT_DRIVE    ? left_motor_group
+                                  : dev == LIFT_DEV_RIGHT_DRIVE ? right_motor_group
+                                  : dev == LIFT_DEV_INTAKE      ? intake2
+                                                                : lift;
+        for (double v : group.get_actual_velocity_all())
+            if (std::isfinite(v) && std::fabs(v) < 1000.0) fastest = std::max(fastest, std::fabs(v));
+    }
+    // A slow step (or the lift creeping near the bottom) turns slowly without being stalled.
+    if (fastest >= std::min(STALL_RPM, std::abs(commanded) * 0.25)) {
+        slot.stillSince = 0;
+        return false;
+    }
+    if (!slot.stillSince) slot.stillSince = nowMs;
+    return nowMs - slot.stillSince >= STALL_HOLD_MS;
+}
+
+// Returns the number of the motor run it started (see MotorSlot::run), or 0 if there is nothing to wait for:
+// pistons and STOP finish at once.
+static uint32_t runStep(LiftStep s, uint32_t nowMs) {
+    static uint32_t runCount = 0;
     sanitizeStep(s);
     if (isPiston(s.device)) {
         bool toggle = s.cmd == LIFT_CMD_TOGGLE, out = s.cmd == LIFT_CMD_EXTEND;
@@ -261,34 +306,77 @@ static void runStep(LiftStep s, uint32_t nowMs) {
         case LIFT_DEV_CLAW_PISTON: if (toggle) toggleClawPiston(); else setClawPiston(out); break;
         default: if (toggle) toggleLiftArmOrientation(); else setLiftArmOrientation(out); break;
         }
-        return;
+        return 0;
     }
     MotorSlot &slot = slots[s.device];
     if (s.device == LIFT_DEV_LIFT) targetActive = false; // a lift step overrides a drive-to-level
     if (s.cmd == LIFT_CMD_STOP) {
         slot.active = false;
         motorFor(s.device)->move_velocity(0);
-        return;
+        return 0;
+    }
+    if (s.mode == LIFT_RUN_ANGLE) {
+        slot = MotorSlot{true, nowMs + ANGLE_TIMEOUT_MS, 0, LIFT_RUN_ANGLE, s.angle};
+        motorFor(s.device)->move_absolute(s.angle, s.speed); // once: the motor holds there afterwards
+        slot.run = ++runCount;
+        return slot.run;
     }
     int v = s.speed * (s.cmd == LIFT_CMD_BACKWARD ? -1 : 1);
     if (s.device == LIFT_DEV_INTAKE) v = -v; // the intake's "forward" (L1) spins the negative way
-    slot = MotorSlot{true, nowMs + s.durationMs, v};
+    const uint32_t runFor = s.mode == LIFT_RUN_STALL ? STALL_TIMEOUT_MS : (uint32_t)s.durationMs;
+    slot = MotorSlot{true, nowMs + runFor, v, s.mode, 0, nowMs, 0};
+    slot.run = ++runCount;
+    return slot.run;
+}
+
+// Starts every step of the list that is due. Returns true once they have all been started and none is being
+// waited for. serviceSlots() is what finishes the motor runs. (Caller holds mtx.)
+static bool advancePlayback(const LiftStep *steps, int count, Playback &p, uint32_t nowMs) {
+    while (true) {
+        if (p.waitDevice >= 0) {
+            const MotorSlot &slot = slots[p.waitDevice];
+            if (slot.active && slot.run == p.waitRun) return false; // still going
+            p.waitDevice = -1;
+            // the next step's delay counts from now, when the one before it finished
+            if (p.next < count) p.at = nowMs + (uint32_t)std::clamp(steps[p.next].delayMs, 0, 20000);
+        }
+        if (p.next >= count) return true;
+        if ((int32_t)(nowMs - p.at) < 0) return false;
+        LiftStep s = steps[p.next++];
+        sanitizeStep(s);
+        const uint32_t run = runStep(s, nowMs);
+        if (!s.async && run != 0 && s.mode != LIFT_RUN_CONTINUOUS) {
+            p.waitDevice = s.device;
+            p.waitRun = run;
+        } else if (p.next < count) {
+            p.at += (uint32_t)std::clamp(steps[p.next].delayMs, 0, 20000); // from when this one started
+        }
+    }
+}
+
+static Playback newPlayback(const LiftStep *steps, uint32_t nowMs) {
+    Playback p;
+    p.at = nowMs + (uint32_t)std::clamp(steps[0].delayMs, 0, 20000);
+    return p;
 }
 
 static void startCombo(int comboIdx, uint32_t nowMs) {
     if (comboIdx < 0 || comboIdx >= cfg.comboCount || cfg.combos[comboIdx].stepCount == 0) return;
-    combo = Combo{true, comboIdx, 0, nowMs + (uint32_t)cfg.combos[comboIdx].steps[0].delayMs};
+    combo = Combo{true, comboIdx, newPlayback(cfg.combos[comboIdx].steps, nowMs)};
 }
 
-static void goToLevel(int idx, bool withCombo, uint32_t nowMs) {
+static void goToLevel(int idx, uint32_t nowMs, bool toDrop = false) {
     idx = std::clamp(idx, 0, std::max(0, cfg.levelCount - 1));
     if (cfg.levelCount == 0) return;
+    const LiftLevel &l = cfg.levels[idx];
+    if (toDrop && l.dropAngle < 0) return;
     curLevel = idx;
     combo.active = false;
-    targetAngle = std::max(LIFT_FLOOR_DEG, cfg.levels[idx].angle); // never below 0
+    targetAngle = std::max(LIFT_FLOOR_DEG, toDrop ? l.dropAngle : l.angle); // never below 0
     targetActive = true;
     targetSetMs = nowMs;
-    comboOnArrival = withCombo && cfg.levels[idx].combo >= 0;
+    arrivalCombo = toDrop ? l.dropCombo : l.combo;
+    releaseOnArrival = toDrop;
     lift.move_absolute(targetAngle, 200);
 }
 
@@ -299,28 +387,51 @@ const char *liftTuningStepLevel(int direction) {
     uint32_t nowMs = pros::millis();
     if (cfg.levelCount > 0) {
         int next = curLevel < 0 ? (direction > 0 ? 0 : cfg.levelCount - 1) : std::clamp(curLevel + direction, 0, cfg.levelCount - 1);
-        goToLevel(next, true, nowMs);
+        goToLevel(next, nowMs);
     }
     mtx.give();
     return liftTuningLevelName();
 }
 
 const char *liftTuningLevelName() { return curLevel >= 0 && curLevel < cfg.levelCount ? cfg.levels[curLevel].name : "--"; }
-bool liftTuningTargetActive() { return targetActive; }
+bool liftTuningDeviceBusy(int device) { return device >= 0 && device < LIFT_FIRST_PISTON && slots[device].active; }
+bool liftTuningTargetActive() { return targetActive || liftTuningDeviceBusy(LIFT_DEV_LIFT); }
+void liftTuningManualControl(int device, bool commanding) {
+    static bool wasCommanding[LIFT_FIRST_PISTON];
+    if (device < 0 || device >= LIFT_FIRST_PISTON) return;
+    // Only a fresh press counts: the button that started a combo may well still be held.
+    if (commanding && !wasCommanding[device]) {
+        mtx.take();
+        if (slots[device].active && slots[device].mode == LIFT_RUN_CONTINUOUS) slots[device].active = false;
+        mtx.give();
+    }
+    wasCommanding[device] = commanding;
+}
 void liftTuningCancelTarget() {
     targetActive = false;
-    comboOnArrival = false;
+    arrivalCombo = -1;
+    releaseOnArrival = false;
+}
+
+static void resetDriverActions() {
+    curLevel = -1;
+    liftTuningCancelTarget();
+    combo.active = false;
+    for (MotorSlot &s : slots) s.active = false;
+    resetActionState();
+    lastPos = lift.get_position();
 }
 
 void liftTuningBeginDriver() {
     mtx.take();
     if (cfg.startEnabled && !liftIsHomed()) lift.set_zero_position_all(cfg.startPosition);
-    curLevel = -1;
-    targetActive = false;
-    combo.active = false;
-    for (MotorSlot &s : slots) s.active = false;
-    resetActionState();
-    lastPos = lift.get_position();
+    resetDriverActions();
+    mtx.give();
+}
+
+void liftTuningResetDriverActions() {
+    mtx.take();
+    resetDriverActions();
     mtx.give();
 }
 
@@ -328,6 +439,17 @@ void liftTuningBeginDriver() {
 static void serviceSlots(uint32_t nowMs) {
     for (int d = 0; d < LIFT_FIRST_PISTON; d++) {
         if (!slots[d].active) continue;
+        const bool expired = (int32_t)(nowMs - slots[d].until) >= 0;
+        if (slots[d].mode == LIFT_RUN_ANGLE) {
+            const double pos = motorAngleDeg(d);
+            if (std::fabs(pos - slots[d].target) <= ANGLE_DONE_DEG) {
+                slots[d].active = false; // there: the motor keeps holding the angle
+            } else if (expired || (d == LIFT_DEV_LIFT && slots[d].target < pos && updateLiftLimitSwitch())) {
+                slots[d].active = false; // cannot get there, or the lift is already on the bottom switch
+                motorFor(d)->move_velocity(0);
+            }
+            continue;
+        }
         // Downward lift steps slow down near the bottom and end at the floor.
         int velocity = slots[d].velocity;
         if (d == LIFT_DEV_LIFT && velocity < 0) {
@@ -338,7 +460,12 @@ static void serviceSlots(uint32_t nowMs) {
                 continue;
             }
         }
-        if ((int32_t)(nowMs - slots[d].until) >= 0) {
+        // Continuous and stall steps are not ended by their own time, so the lift going up needs a limit.
+        const bool atTop = d == LIFT_DEV_LIFT && velocity > 0 &&
+                           (slots[d].mode == LIFT_RUN_CONTINUOUS || slots[d].mode == LIFT_RUN_STALL) &&
+                           liftPositionDeg() >= cfg.forwardLimit;
+        const bool stalled = slots[d].mode == LIFT_RUN_STALL && hasStalled(d, slots[d], velocity, nowMs);
+        if (atTop || stalled || (expired && slots[d].mode != LIFT_RUN_CONTINUOUS)) {
             slots[d].active = false;
             motorFor(d)->move_velocity(0);
         } else {
@@ -359,6 +486,7 @@ static bool actArmed[LIFT_MAX_ACTIONS];     // TAP: armed, waiting for the lift 
 static bool actHoldFired[LIFT_MAX_ACTIONS]; // HOLD: already fired during this press
 static bool intakeHeld[LIFT_MAX_INTAKE];    // intake button state last tick (press / release edges)
 static bool intakePageActive = false;       // the on-robot INTAKE TUNER screen is open (L1 / L2 are free there)
+static bool recording = false;              // the laptop is recording the controller: functions stay quiet
 static bool liftLock = false;               // an angle combo owns the lift until R1/R2 are released
 static int liftLockButton = LIFT_BTN_NONE;
 
@@ -416,8 +544,8 @@ bool liftTuningArmed() {
 
 void liftTuningStep() {
     uint32_t nowMs = pros::millis();
-    double pos = lift.get_position();
     mtx.take();
+    double pos = lift.get_position();
 
     // Angle functions: fire when the lift crosses their angle -- and, if one is tied to a button,
     // only while that button is held (HOLD) or after it was tapped (TAP). In the on-robot tuner the
@@ -434,6 +562,7 @@ void liftTuningStep() {
         }
         bool rising = lastPos < a.angle && pos >= a.angle;
         bool falling = lastPos > a.angle && pos <= a.angle;
+        if (recording) continue; // only the driver's own movements belong in a recording
         if (!((rising && a.when != LIFT_WHEN_FALLING) || (falling && a.when != LIFT_WHEN_RISING))) continue;
         if (a.button > LIFT_BTN_NONE) {
             if (!gated) continue;
@@ -461,34 +590,63 @@ void liftTuningStep() {
         bool held = controller.get_digital(kLiftButtons[f.button]);
         bool pressedEdge = held && !intakeHeld[i], releasedEdge = !held && intakeHeld[i];
         intakeHeld[i] = held;
+        if (recording) continue;
         if ((f.trigger == LIFT_TRIG_PRESSED && pressedEdge) || (f.trigger == LIFT_TRIG_RELEASED && releasedEdge))
             fireCombo(f.combo, f.button, nowMs);
     }
 
     // The lift lock lifts once the combo is done and R1 / R2 / the trigger button are all let go.
-    if (liftLock && !combo.active && !slots[LIFT_DEV_LIFT].active &&
+    const bool liftStepEnding = slots[LIFT_DEV_LIFT].active && slots[LIFT_DEV_LIFT].mode != LIFT_RUN_CONTINUOUS;
+    if (liftLock && !combo.active && !liftStepEnding &&
         !controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1) && !controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2) &&
         !(liftLockButton > LIFT_BTN_NONE && controller.get_digital(kLiftButtons[liftLockButton])))
         liftLock = false;
 
     // Arrived at a level (or gave up waiting) -> play its combo.
-    if (targetActive && (std::fabs(pos - targetAngle) <= 8.0 || nowMs - targetSetMs > 4000)) {
+    const bool arrived = std::fabs(pos - targetAngle) <= ARRIVED_DEG;
+    if (targetActive && (arrived || nowMs - targetSetMs > 4000)) {
         targetActive = false;
-        if (comboOnArrival && curLevel >= 0 && curLevel < cfg.levelCount) startCombo(cfg.levels[curLevel].combo, nowMs);
-        comboOnArrival = false;
+        // Only if the lift really got there: after a timeout it would let go in the wrong place.
+        if (releaseOnArrival && arrived) setClawPiston(true); // ON = open: let go
+        releaseOnArrival = false;
+        startCombo(arrivalCombo, nowMs); // does nothing for -1
+        arrivalCombo = -1;
     }
 
-    // Combo: step i fires at start + sum of delays up to i.
-    while (combo.active && (int32_t)(nowMs - combo.fireAt) >= 0) {
+    // Combo: each step waits for the one before it, unless that one is async.
+    if (combo.active) {
         const LiftCombo &cb = cfg.combos[combo.level];
-        runStep(cb.steps[combo.next], nowMs);
-        combo.next++;
-        if (combo.next >= cb.stepCount) combo.active = false;
-        else combo.fireAt += (uint32_t)std::clamp(cb.steps[combo.next].delayMs, 0, 20000);
+        if (advancePlayback(cb.steps, cb.stepCount, combo.play, nowMs)) combo.active = false;
     }
 
     serviceSlots(nowMs);
     mtx.give();
+}
+
+static bool liftRunningContinuously() {
+    return slots[LIFT_DEV_LIFT].active && slots[LIFT_DEV_LIFT].mode == LIFT_RUN_CONTINUOUS;
+}
+
+// In autonomous nothing else services the steps once playback returns, and a lift left running
+// continuously still has to stop at the bottom and at the forward limit.
+static void guardContinuousLift() {
+    static bool guarding = false;
+    mtx.take();
+    const bool start = !guarding && liftRunningContinuously();
+    if (start) guarding = true;
+    mtx.give();
+    if (!start) return;
+    pros::Task([] {
+        while (true) {
+            mtx.take();
+            const bool running = liftRunningContinuously();
+            if (running) serviceSlots(pros::millis());
+            else guarding = false;
+            mtx.give();
+            if (!running) return;
+            pros::delay(10);
+        }
+    });
 }
 
 void liftPlayCombo(const LiftStep *steps, int count, bool async) {
@@ -498,30 +656,40 @@ void liftPlayCombo(const LiftStep *steps, int count, bool async) {
         return;
     }
     count = std::min(count, LIFT_MAX_STEPS);
-    uint32_t at = pros::millis() + (uint32_t)std::clamp(steps[0].delayMs, 0, 20000);
-    int next = 0;
+    Playback play = newPlayback(steps, pros::millis());
     while (true) {
         uint32_t nowMs = pros::millis();
         mtx.take();
-        while (next < count && (int32_t)(nowMs - at) >= 0) {
-            runStep(steps[next], nowMs);
-            next++;
-            if (next < count) at += (uint32_t)std::clamp(steps[next].delayMs, 0, 20000);
-        }
+        bool busy = !advancePlayback(steps, count, play, nowMs);
         serviceSlots(nowMs);
-        bool busy = next < count;
-        for (const MotorSlot &s : slots) busy = busy || s.active;
+        for (const MotorSlot &s : slots) busy = busy || (s.active && s.mode != LIFT_RUN_CONTINUOUS);
         mtx.give();
         if (!busy) break;
         pros::delay(10);
     }
+    guardContinuousLift();
 }
 
-static void runLevelBlocking(int idx) {
+void liftRunCombo(int idx, bool async) {
+    if (async) {
+        pros::Task([idx] { liftRunCombo(idx, false); });
+        return;
+    }
     mtx.take();
-    if (idx < 0 || idx >= cfg.levelCount) { mtx.give(); return; }
-    double angle = std::max(LIFT_FLOOR_DEG, cfg.levels[idx].angle);
-    int comboIdx = cfg.levels[idx].combo;
+    if (idx < 0 || idx >= cfg.comboCount) {
+        mtx.give();
+        return;
+    }
+    const LiftCombo combo = cfg.combos[idx];
+    mtx.give();
+    liftPlayCombo(combo.steps, combo.stepCount, false);
+}
+
+static void runLevelBlocking(int idx, bool toDrop, int timeoutMs, bool releaseOnArrival = true) {
+    mtx.take();
+    if (idx < 0 || idx >= cfg.levelCount || (toDrop && cfg.levels[idx].dropAngle < 0)) { mtx.give(); return; }
+    double angle = std::max(LIFT_FLOOR_DEG, toDrop ? cfg.levels[idx].dropAngle : cfg.levels[idx].angle);
+    int comboIdx = toDrop ? cfg.levels[idx].dropCombo : cfg.levels[idx].combo;
     LiftCombo cb = {};
     if (comboIdx >= 0 && comboIdx < cfg.comboCount) cb = cfg.combos[comboIdx];
     curLevel = idx;
@@ -529,18 +697,97 @@ static void runLevelBlocking(int idx) {
     lift.move_absolute(angle, 200);
     mtx.give();
     uint32_t start = pros::millis();
-    while (std::fabs(lift.get_position() - angle) > 8.0 && pros::millis() - start < 4000) pros::delay(10);
+    while (std::fabs(liftPositionDeg() - angle) > ARRIVED_DEG && pros::millis() - start < static_cast<uint32_t>(std::max(0, timeoutMs))) pros::delay(10);
+    // At the drop position the claw opens, before the drop steps. Not after a timeout (wrong place).
+    if (toDrop && releaseOnArrival && std::fabs(liftPositionDeg() - angle) <= ARRIVED_DEG)
+        setClawPiston(true); // ON = open: let go
     if (cb.stepCount > 0) liftPlayCombo(cb.steps, cb.stepCount, false);
 }
 
+static std::atomic<int> asyncLevelRuns{0}; // levels still running on their own task
+
+void liftRunLevel(int idx, bool toDrop, bool async, int timeoutMs) {
+    if (!async) {
+        runLevelBlocking(idx, toDrop, timeoutMs);
+        return;
+    }
+    asyncLevelRuns++; // before the task starts, so a wait straight after this call sees it
+    pros::Task([=] {
+        runLevelBlocking(idx, toDrop, timeoutMs);
+        asyncLevelRuns--;
+    });
+}
+
+void liftHomeAsync(bool (*cancelled)()) {
+    liftTuningCancelTarget(); // nothing else may be driving the lift while it comes down
+    asyncLevelRuns++;
+    pros::Task([cancelled] {
+        homeLift(true, cancelled);
+        asyncLevelRuns--;
+    });
+}
+
+bool liftWaitDone(int timeoutMs, bool (*cancelled)()) {
+    const uint32_t start = pros::millis();
+    while (asyncLevelRuns > 0) {
+        if ((cancelled && cancelled()) || pros::millis() - start >= static_cast<uint32_t>(std::max(0, timeoutMs)))
+            return false;
+        pros::delay(10);
+    }
+    return true;
+}
+
 void liftGoToLevel(int idx, bool async) {
-    if (async) pros::Task([idx] { runLevelBlocking(idx); });
-    else runLevelBlocking(idx);
+    liftRunLevel(idx, false, async, 4000);
+}
+
+void shootToGoal(int timeoutMs) {
+    setClawPiston(false); // OFF = closed: hold on until the lift is at the drop position
+    mtx.take();
+    const int level = curLevel;
+    const bool hasDrop = level >= 0 && level < cfg.levelCount && cfg.levels[level].dropAngle >= 0;
+    mtx.give();
+    if (hasDrop) runLevelBlocking(level, true, timeoutMs); // opens the claw on arrival
+}
+
+void liftDropAtLevel(int idx, bool async) {
+    liftRunLevel(idx, true, async, 4000);
 }
 
 // Generated by tools/lift_tuner.py ("Save"): one function per combo and per level, each with an
 // `async` parameter (false = wait until done, true = start it and carry on). Don't edit between the markers.
 // LIFT-COMBO-FUNCS-BEGIN
+void combo_armstall_up(bool async) {
+    static const LiftStep steps[] = {
+        {0, 4, 1, 100, 700, 0, 0, 0},  // Claw arm: Backward 100 rpm for 700 ms
+        {0, 6, 3, 100, 500, 0, 0, 0},  // Lift-arm orientation: Extend
+        {0, 4, 1, 100, 500, 3, 0, 0},  // Claw arm: Backward 100 rpm until it stalls
+    };
+    liftPlayCombo(steps, 3, async);
+}
+
+void combo_arm_stall_down(bool async) {
+    static const LiftStep steps[] = {
+        {0, 4, 0, 100, 200, 0, 0, 0},  // Claw arm: Forward 100 rpm for 200 ms
+        {0, 6, 4, 100, 500, 0, 0, 0},  // Lift-arm orientation: Retract
+        {0, 4, 0, 100, 500, 3, 0, 0},  // Claw arm: Forward 100 rpm until it stalls
+    };
+    liftPlayCombo(steps, 3, async);
+}
+
+void level_Level1(bool async) { liftGoToLevel(0, async); }
+void level_Level2(bool async) { liftGoToLevel(1, async); }
+void level_Level3(bool async) { liftGoToLevel(2, async); }
+void level_Level4(bool async) { liftGoToLevel(3, async); }
+void level_Level5(bool async) { liftGoToLevel(4, async); }
+void level_Level6(bool async) { liftGoToLevel(5, async); }
+void level_Level7(bool async) { liftGoToLevel(6, async); }
+void drop_Level2(bool async) { liftDropAtLevel(1, async); }
+void drop_Level3(bool async) { liftDropAtLevel(2, async); }
+void drop_Level4(bool async) { liftDropAtLevel(3, async); }
+void drop_Level5(bool async) { liftDropAtLevel(4, async); }
+void drop_Level6(bool async) { liftDropAtLevel(5, async); }
+void drop_Level7(bool async) { liftDropAtLevel(6, async); }
 // LIFT-COMBO-FUNCS-END
 
 // === 3. On-robot tuner ======================================================
@@ -548,17 +795,18 @@ namespace {
 
 // Requests from the laptop listener, consumed by the tuner loop.
 struct Requests {
-    bool go = false, stop = false, save = false;
+    bool go = false, stop = false;
     double goAngle = 0, jog = 0;
     bool jogPending = false;
     int devDev = -1, devCmd = 0, devSpeed = 100;
-    int testAct = -1, testCombo = -1, runLevel = -1, testStepLevel = -1, testStepIdx = -1;
+    int testAct = -1, testCombo = -1, runLevel = -1, runDrop = -1, testStepLevel = -1, testStepIdx = -1;
     bool configChanged = false;
+    int record = -1; // 1 = start recording, 0 = end it, -1 = no request
+    bool zeroed = false;
 };
 Requests req;
 char statusMsg[40] = "";
 uint32_t statusUntilMs = 0;
-int savedState = 0; // 0 none, 1 saved, -1 failed
 uint32_t laptopSeenMs = 0; // when the last "LT ..." line arrived (0 = never)
 const uint32_t LAPTOP_TIMEOUT_MS = 2000;
 
@@ -586,6 +834,19 @@ void handleLine(const char *line) {
         combo.active = false;
         resetActionState(); // action indexes may have shifted: nothing stays armed
         req.configChanged = true;
+    } else if (strncmp(line, "LT ZERO", 7) == 0) {
+        // Moves nothing, so it needs no tuner screen. Everything aiming at an old angle is dropped first.
+        targetActive = false;
+        arrivalCombo = -1;
+        releaseOnArrival = false;
+        combo.active = false;
+        slots[LIFT_DEV_LIFT].active = false;
+        if (liftZeroHere()) {
+            lastPos = 0; // the jump to 0 is not the lift passing any angle
+            curLevel = -1;
+            req.zeroed = true;
+            setStatus("Lift set to 0");
+        }
     } else if (parseSettingLine(line, pending)) {
     } else if (!liftTunerActive) {
         // no tuner screen open: ignore everything that would move a motor
@@ -597,8 +858,8 @@ void handleLine(const char *line) {
         req.jog = x;
     } else if (strncmp(line, "LT STOP", 7) == 0) {
         req.stop = true;
-    } else if (strncmp(line, "LT SAVE", 7) == 0) {
-        req.save = true;
+    } else if (sscanf(line, "LT REC %d", &i) == 1) {
+        req.record = i != 0;
     } else if (sscanf(line, "LT DEV %d %d %d", &i, &j, &k) == 3) {
         req.devDev = i; // any motor / piston except the drivetrain, run until LT STOP
         req.devCmd = j;
@@ -612,6 +873,8 @@ void handleLine(const char *line) {
         req.testCombo = i;
     } else if (sscanf(line, "LT RUNLEVEL %d", &i) == 1) {
         req.runLevel = i;
+    } else if (sscanf(line, "LT RUNDROP %d", &i) == 1) {
+        req.runDrop = i;
     }
     mtx.give();
 }
@@ -629,7 +892,7 @@ void put(char *buf, size_t n, size_t &o, const char *fmt, ...) {
 
 void sendConfig(const LiftTuning &t) {
     static pros::Mutex bufMtx; // the tuner loop and the laptop link task can both get here
-    static char buf[2200];
+    static char buf[14000]; // room for every combo full of steps
     bufMtx.take();
     size_t o = 0;
     put(buf, sizeof(buf), o, "LTC|%d,%.2f,%.2f|", t.startEnabled ? 1 : 0, t.startPosition, t.forwardLimit);
@@ -638,12 +901,14 @@ void sendConfig(const LiftTuning &t) {
         put(buf, sizeof(buf), o, "%s%s:", i ? ";" : "", cb.name);
         for (int j = 0; j < cb.stepCount; j++) {
             const LiftStep &s = cb.steps[j];
-            put(buf, sizeof(buf), o, "%s%d,%d,%d,%d,%d", j ? "/" : "", s.delayMs, s.device, s.cmd, s.speed, s.durationMs);
+            put(buf, sizeof(buf), o, "%s%d,%d,%d,%d,%d,%d,%d,%d", j ? "/" : "", s.delayMs, s.device, s.cmd, s.speed, s.durationMs,
+                s.mode, s.angle, s.async);
         }
     }
     put(buf, sizeof(buf), o, "|");
     for (int i = 0; i < t.levelCount; i++)
-        put(buf, sizeof(buf), o, "%s%s:%.2f:%d", i ? ";" : "", t.levels[i].name, t.levels[i].angle, t.levels[i].combo);
+        put(buf, sizeof(buf), o, "%s%s:%.2f:%d:%.2f:%d", i ? ";" : "", t.levels[i].name, t.levels[i].angle, t.levels[i].combo,
+            t.levels[i].dropAngle, t.levels[i].dropCombo);
     put(buf, sizeof(buf), o, "|");
     for (int i = 0; i < t.actionCount; i++) {
         const LiftAction &a = t.actions[i];
@@ -655,6 +920,52 @@ void sendConfig(const LiftTuning &t) {
         put(buf, sizeof(buf), o, "%s%d,%d,%d", i ? ";" : "", t.intake[i].button, t.intake[i].trigger, t.intake[i].combo);
     printf("%s\n", buf);
     bufMtx.give();
+}
+
+// -- Recording the controller (the laptop turns what is sent here into a combo) --
+int recSeq = 0;         // numbers the lines, so the laptop can tell if one went missing
+int recLastState = -1;  // buttons and pistons in the last line sent
+uint32_t recStartMs = 0;
+
+int recButtons() {
+    static const pros::controller_digital_e_t order[] = {
+        pros::E_CONTROLLER_DIGITAL_R1, pros::E_CONTROLLER_DIGITAL_R2, pros::E_CONTROLLER_DIGITAL_X,
+        pros::E_CONTROLLER_DIGITAL_A,  pros::E_CONTROLLER_DIGITAL_L1, pros::E_CONTROLLER_DIGITAL_L2};
+    int mask = 0;
+    for (int i = 0; i < 6; i++)
+        if (controller.get_digital(order[i])) mask |= 1 << i;
+    return mask;
+}
+
+// Sends a line if a button or piston changed since the last one (or if `force`).
+void recSample(uint32_t nowMs, bool force) {
+    const int buttons = recButtons();
+    const int claw = clawPistonExtended() ? 1 : 0, orient = liftArmOrientationExtended() ? 1 : 0;
+    const int state = buttons | claw << 6 | orient << 7;
+    if (!force && state == recLastState) return;
+    recLastState = state;
+    printf("LTR|%d,%lu,%d,%d,%.1f,%.1f,%d,%d\n", recSeq++, (unsigned long)(nowMs - recStartMs), recording ? 1 : 0, buttons,
+           liftPositionDeg(), motorAngleDeg(LIFT_DEV_CLAW_ARM), claw, orient);
+}
+
+void recStart(uint32_t nowMs) {
+    mtx.take();
+    recording = true;
+    combo.active = false; // a combo still playing would end up in the recording
+    mtx.give();
+    recSeq = 0;
+    recStartMs = nowMs;
+    recSample(nowMs, true);
+    setStatus("Recording...");
+    controller.rumble(".");
+}
+
+void recStop(uint32_t nowMs) {
+    if (!recording) return;
+    recording = false;
+    recSample(nowMs, true);
+    setStatus("Recording ended");
+    controller.rumble("..");
 }
 
 // -- Brain screen --
@@ -672,7 +983,8 @@ void drawScreen(const LiftTuning &t, double live, int sel, bool goalActive, bool
     char buf[40];
     snprintf(buf, sizeof(buf), "%.1f\xC2\xB0", live);
     frame.text(FONT_LARGE, 466, 7, buf, goalActive ? C_WARM : C_OK, Canvas::RIGHT);
-    if (comboRunning) frame.text(FONT_SMALL, 300, 14, "COMBO...", C_WARM, Canvas::RIGHT);
+    if (recording) frame.text(FONT_SMALL, 300, 14, "RECORDING", C_HOT, Canvas::RIGHT);
+    else if (comboRunning) frame.text(FONT_SMALL, 300, 14, "COMBO...", C_WARM, Canvas::RIGHT);
 
     // Gauge: where the lift is, with the start (gold), levels (blue) and limit (red) marked.
     double hi = std::max({t.forwardLimit, live, t.startPosition, 10.0});
@@ -701,7 +1013,8 @@ void drawScreen(const LiftTuning &t, double live, int sel, bool goalActive, bool
             const LiftLevel &l = t.levels[r - 1];
             frame.text(FONT_SMALL, rx0 + 10, y0 + 2, l.name, s ? C_TEXT : C_DIM);
             frame.text(FONT_SMALL, rx0 + 150, y0 + 2, l.combo >= 0 ? t.combos[l.combo].name : "no combo", C_DIM);
-            snprintf(buf, sizeof(buf), "%.1f", l.angle);
+            if (l.dropAngle >= 0) snprintf(buf, sizeof(buf), "%.1f  drop %.1f", l.angle, l.dropAngle);
+            else snprintf(buf, sizeof(buf), "%.1f", l.angle);
             frame.text(FONT_SMALL, rx1 - 10, y0 + 2, buf, C_TEXT, Canvas::RIGHT);
         }
     }
@@ -717,7 +1030,8 @@ void drawIntakeScreen(const LiftTuning &t, int sel, bool comboRunning) {
     frame.fillRect(0, 0, Canvas::W, 40, C_HEADER);
     frame.fillRect(0, 40, Canvas::W, 41, C_DIVIDER);
     frame.text(FONT_LARGE, 14, 7, "INTAKE TUNER", C_TEXT);
-    if (comboRunning) frame.text(FONT_SMALL, 466, 14, "COMBO...", C_WARM, Canvas::RIGHT);
+    if (recording) frame.text(FONT_SMALL, 466, 14, "RECORDING", C_HOT, Canvas::RIGHT);
+    else if (comboRunning) frame.text(FONT_SMALL, 466, 14, "COMBO...", C_WARM, Canvas::RIGHT);
     frame.text(FONT_SMALL, 14, 50, "When an intake button is pressed or released, play a combo.", C_DIM);
 
     const int rx0 = 14, rx1 = 466, rowH = 30, ry0 = 74;
@@ -763,8 +1077,8 @@ static void runTuner(int page) {
 
     while (true) {
         if (driverMenuLeaveRequested()) { // top-right corner of the screen held: back to the driver menu
+            recStop(pros::millis());
             lift.move_velocity(0);
-            driveByHand(0, 0);
             mtx.take();
             combo.active = false;
             targetActive = false;
@@ -773,6 +1087,7 @@ static void runTuner(int page) {
                 s.active = false;
             }
             mtx.give();
+            driveByHand(0, 0);
             liftTunerActive = false;
             intakePageActive = false;
             controller.rumble("-");
@@ -787,6 +1102,12 @@ static void runTuner(int page) {
         Requests r = req;
         req = Requests{};
         mtx.give();
+        if (r.zeroed) {
+            goalActive = false;
+            live = liftPositionDeg();
+        }
+        if (r.record == 1) recStart(nowMs);
+        else if (r.record == 0) recStop(nowMs);
         if (r.stop) {
             goalActive = false;
             lift.move_velocity(0);
@@ -824,15 +1145,13 @@ static void runTuner(int page) {
         if (r.testCombo >= 0) startCombo(r.testCombo, nowMs);
         if (r.runLevel >= 0 && r.runLevel < cfg.levelCount) {
             goalActive = false;
-            goToLevel(r.runLevel, true, nowMs);
+            goToLevel(r.runLevel, nowMs);
+        }
+        if (r.runDrop >= 0 && r.runDrop < cfg.levelCount && cfg.levels[r.runDrop].dropAngle >= 0) {
+            goalActive = false;
+            goToLevel(r.runDrop, nowMs, true);
         }
         mtx.give();
-        if (r.save) {
-            bool ok = saveToSd();
-            savedState = ok ? 1 : -1;
-            setStatus(ok ? "Saved to SD card" : "No SD card!");
-            lastConfigMs = 0;
-        }
         if (r.configChanged) {
             lastConfigMs = 0;
             setStatus("Applied from laptop");
@@ -853,6 +1172,11 @@ static void runTuner(int page) {
             int turn = controller.get_analog(pros::E_CONTROLLER_ANALOG_RIGHT_X);
             if (std::abs(move) <= DRIVE_STICK_DEADBAND) move = 0;
             if (std::abs(turn) <= DRIVE_STICK_DEADBAND) turn = 0;
+            liftTuningManualControl(LIFT_DEV_LIFT, r1 || r2);
+            liftTuningManualControl(LIFT_DEV_CLAW_ARM, bx || ba);
+            liftTuningManualControl(LIFT_DEV_INTAKE, l1 || l2);
+            liftTuningManualControl(LIFT_DEV_LEFT_DRIVE, move != 0 || turn != 0);
+            liftTuningManualControl(LIFT_DEV_RIGHT_DRIVE, move != 0 || turn != 0);
             if (move != 0 || turn != 0) {
                 driveByHand(std::clamp(move + turn, -127, 127), std::clamp(move - turn, -127, 127));
                 driveDrivenByHand = true;
@@ -870,14 +1194,21 @@ static void runTuner(int page) {
                 liftDrivenByHand = true;
             } else if (liftDrivenByHand) {
                 liftDrivenByHand = false;
-                stopLift();
-            } else if (liftPositionDeg() < LIFT_FLOOR_DEG - 1.0 && !liftTuningManualLiftBlocked()) {
+                if (!liftTuningTargetActive()) stopLift();
+            } else if (liftPositionDeg() < LIFT_FLOOR_DEG - 1.0 && !liftTuningManualLiftBlocked() &&
+                       !liftTuningTargetActive()) {
                 stopLift(); // sagged below 0 while idle
             }
             if (bx || ba) { claw_arm.move_velocity(bx ? 100 : -100); clawDrivenByHand = true; }
-            else if (clawDrivenByHand) { clawDrivenByHand = false; claw_arm.move_velocity(0); }
+            else if (clawDrivenByHand) {
+                clawDrivenByHand = false;
+                if (!liftTuningDeviceBusy(LIFT_DEV_CLAW_ARM)) claw_arm.move_velocity(0);
+            }
             if (l1 || l2) { intake2.move_velocity(l1 ? -600 : 600); intakeDrivenByHand = true; }
-            else if (intakeDrivenByHand) { intakeDrivenByHand = false; intake2.move_velocity(0); }
+            else if (intakeDrivenByHand) {
+                intakeDrivenByHand = false;
+                if (!liftTuningDeviceBusy(LIFT_DEV_INTAKE)) intake2.move_velocity(0);
+            }
             if (pb && !prevPistonB) toggleClawPiston();
             if (pr && !prevPistonRight) toggleLiftArmOrientation();
             prevPistonB = pb;
@@ -886,15 +1217,24 @@ static void runTuner(int page) {
 
         liftTuningStep(); // angle functions, combos and timed steps work in the tuner too
 
+        if (recording) {
+            mtx.take();
+            const bool laptopGone = pros::millis() - laptopSeenMs > LAPTOP_TIMEOUT_MS;
+            mtx.give();
+            if (laptopGone) recStop(nowMs); // nobody left to press Done
+            else recSample(nowMs, false);
+        }
+
         // -- Outputs --
         mtx.take();
-        LiftTuning snap = cfg;
+        static LiftTuning snap; // static: too big for the stack
+        snap = cfg;
         bool comboRunning = combo.active;
         int level = curLevel;
         mtx.give();
         if (nowMs - lastStateMs >= 150) {
             lastStateMs = nowMs;
-            printf("LTL|%.2f,%d,%d,%d,%d,%d\n", live, goalActive || targetActive ? 1 : 0, sel, level, comboRunning ? 1 : 0, savedState);
+            sendState(live, goalActive || targetActive, sel, level, comboRunning);
         }
         if (nowMs - lastConfigMs >= 1000) {
             lastConfigMs = nowMs;
@@ -939,7 +1279,7 @@ void liftTuningSendTelemetry() {
     snap = cfg;
     mtx.give();
     if (!laptopOpen) return;
-    printf("LTL|%.2f,%d,0,%d,%d,%d\n", liftPositionDeg(), goalActive ? 1 : 0, level, comboRunning ? 1 : 0, savedState);
+    sendState(liftPositionDeg(), goalActive, 0, level, comboRunning);
     if (nowMs - lastConfigMs >= 1000) {
         lastConfigMs = nowMs;
         sendConfig(snap);

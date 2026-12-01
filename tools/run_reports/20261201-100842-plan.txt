@@ -1,0 +1,16 @@
+RUN REPORT  #2  plan  DONE  2.38 s  (20 samples every 20 ms)
+WARNING: the link dropped data: 20/191 samples, 3/16 events arrived.
+start pose (1.9, -43.0) -12.9 deg   end pose (-12.2, -25.3) -51.6 deg
+WARNING: only 8 of 68 lines of this recording arrived, even after asking the robot again (8 requests sent, the robot acknowledged 2). What follows is what did arrive.
+
+SENSOR CHECK: this recording has no sensor data (the robot's firmware is older than this report, or those lines never arrived).
+
+STEPS (end error = robot vs the simulator when the next step began)
+    4 moveToPoint       1.19 s + 0.58 s   end error  3.1 in  -23.3 deg
+    5 waitUntilDone     1.77 s + 0.00 s
+    6 moveToPoint       1.77 s + 0.60 s   end error  1.2 in   -3.1 deg
+
+EVENTS
+    1.19 s  step   4  step 4 begin                                 (2.4, -45.5) -12.2 deg
+    1.77 s  step   5  step 5 begin                                 (0.1, -33.4) -57.1 deg
+    1.77 s  step   6  step 6 begin                                 (0.1, -33.4) -57.1 deg

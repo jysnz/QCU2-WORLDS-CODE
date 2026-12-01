@@ -6,6 +6,10 @@
 *.bin
 *.elf
 
+# Python tools: caches, and the planner's autosave of unsaved work
+__pycache__/
+tools/.autosave_plan.json
+
 # PROS
 bin/
 .vscode/

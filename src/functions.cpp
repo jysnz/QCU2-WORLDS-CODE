@@ -1,5 +1,8 @@
 #include "claw_auto.hpp"
+#include "run_log.hpp"
 #include "distance_diag.hpp"
+#include "driver_menu.hpp"
+#include "fieldctl/fieldctl.hpp"
 #include "functions.hpp"
 #include "lift_tuning.hpp"
 #include "motors.hpp"
@@ -11,6 +14,117 @@
 #include <cstdio>
 #include <utility>
 #include <vector>
+
+bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forwards,
+             float reach, float decelRange, float decelSpeed, bool wallPin, bool /*useVision*/,
+             bool useIR, bool usePose, float earlyExitRange, bool (*cancelled)()) {
+  const auto start = chassis.getPose();
+  const float dx = x - start.x, dy = y - start.y;
+  const float distance = std::hypot(dx, dy);
+  auto stopped = [&] { return cancelled && cancelled(); };
+  if (!std::isfinite(distance) || timeoutMs <= 0 || stopped()) return false;
+  setClawPiston(true); // ON = open, ready to take the pin
+  const auto began = pros::millis();
+  auto remaining = [&] { return std::max(0, timeoutMs - int(pros::millis() - began)); };
+  bool detected = false;
+  auto waitMotion = [&] {
+    pros::delay(10);
+    do {
+      if (useIR) {
+        const int mm = distanceReadRawMm(0);
+        detected = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
+      }
+      if (detected || stopped() || remaining() == 0) {
+        chassis.cancelMotion();
+        break;
+      }
+      if (!chassis.isInMotion()) break;
+      pros::delay(10);
+    } while (true);
+  };
+  constexpr float degrees = 57.2957795f;
+  const float heading = wallPin && forwards
+      ? (std::abs(x) > std::abs(y) ? std::copysign(90.0f, x) : (y >= 0 ? 0.0f : 180.0f))
+      : std::atan2(dx, dy) * degrees;
+  const float ux = std::sin(heading / degrees), uy = std::cos(heading / degrees);
+  const float offset = forwards ? std::max(0.0f, reach) : 0;
+  const float endX = x - ux * offset, endY = y - uy * offset;
+  const int speed = std::clamp(maxSpeed, 1, 127);
+  const int slow = std::clamp(int(decelSpeed), 1, speed);
+  if (distance > offset) {
+    if (forwards && !usePose && offset > 0 && !wallPin) {
+      chassis.turnToHeading(heading, remaining(), {}, true);
+      waitMotion();
+    }
+    auto drive = [&](float tx, float ty, int cap, bool cruise) {
+      if (detected || stopped() || remaining() == 0) return;
+      const float minimum = cruise ? float(slow) : 0;
+      const float exit = cruise ? earlyExitRange : 0;
+      if ((usePose || wallPin) && forwards)
+        chassis.moveToPose(tx, ty, heading, remaining(),
+                           {.maxSpeed = float(cap), .minSpeed = minimum, .earlyExitRange = exit}, true);
+      else
+        chassis.moveToPoint(tx, ty, remaining(), {.forwards = forwards, .maxSpeed = float(cap),
+                             .minSpeed = minimum, .earlyExitRange = exit}, true);
+      waitMotion();
+    };
+    if (decelRange > 0 && distance - offset > decelRange * 1.25f && slow < speed)
+      drive(endX - ux * decelRange, endY - uy * decelRange, speed, true);
+    drive(endX, endY, decelRange > 0 ? slow : speed, false);
+  }
+  const auto end = chassis.getPose();
+  // Without a detection, only grab after arriving within the chassis settling band.
+  if (stopped() || (!detected && distance > offset &&
+      !(std::hypot(endX - end.x, endY - end.y) <= 3.0f))) return false;
+  setClawPiston(false); // OFF = close on the pin
+  pros::delay(80);
+  if (stopped()) return false;
+  liftGoToLevel(level, true);
+  return true;
+}
+
+bool pinPickup(bool fromIntake, int waitMs, bool useSensor, bool stopIfNoPin, bool waitRaise,
+               bool (*cancelled)()) {
+  auto stopped = [&] { return cancelled && cancelled(); };
+  // A lift still being homed (or sent to a level) on its own task has to finish first.
+  if (!liftWaitDone(5000, cancelled)) {
+    runlog::event("pickup failed: lift still busy after 5 s");
+    setClawPiston(false);
+    return false;
+  }
+  // Same rule as the driver's auto-grab: only with the lift zeroed and down, where the claw can take a pin.
+  if (stopped() || !liftInClawPickupRange()) {
+    runlog::event("pickup failed: lift %.1f deg homed %d", liftPositionDeg(), (int)liftIsHomed());
+    setClawPiston(false);
+    return false;
+  }
+  const bool sensing = useSensor && !fromIntake;
+  if (!fromIntake && !useSensor) waitMs = 0; // nothing to wait for
+  if (sensing) distanceStartReader();
+  setClawPiston(true); // open
+  if (fromIntake) intake2.move_velocity(-600); // inward, as L1
+  bool detected = false;
+  const uint32_t began = pros::millis();
+  while (!stopped() && !detected && pros::millis() - began < static_cast<uint32_t>(std::max(0, waitMs))) {
+    if (sensing) {
+      const int mm = distanceReadRawMm(0);
+      detected = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
+    }
+    if (!detected) pros::delay(10);
+  }
+  if (fromIntake) intake2.brake();
+  setClawPiston(false); // close: grabs the pin, and is where the claw rests if there is none
+  if (stopped() || (sensing && stopIfNoPin && !detected)) return false;
+  pros::delay(150); // let the claw close before the lift moves
+  const double target = std::max(0.0, liftPositionDeg()) + ClawAutoGrab::RAISE_DEG;
+  liftTuningCancelTarget();
+  lift.move_absolute(target, 200);
+  const uint32_t raised = pros::millis();
+  while (waitRaise && !stopped() && std::fabs(liftPositionDeg() - target) >= 3.0 &&
+         pros::millis() - raised < ClawAutoGrab::RAISE_TIMEOUT_MS)
+    pros::delay(10);
+  return !stopped();
+}
 
 // Spins a single fresh, non-reversed handle on rawPort for a moment and
 // reports which way it physically turned, alongside how it's currently
@@ -117,10 +231,10 @@ void drivetrainReset(){
   right_motor_group.tare_position();
 }
 
-static void driveSide(pros::MotorGroup &side, int power) {
+static void driveSide(pros::MotorGroup &side, int power, int device) {
   if (power != 0) {
     side.move(power);
-  } else {
+  } else if (!liftTuningDeviceBusy(device)) { // a combo step may be running this side
     side.brake(); // applies the brake mode, which is COAST here: the wheels spin freely
   }
 }
@@ -128,14 +242,22 @@ static void driveSide(pros::MotorGroup &side, int power) {
 void driveByHand(int left, int right) {
   left_motor_group.set_brake_mode_all(pros::E_MOTOR_BRAKE_COAST);
   right_motor_group.set_brake_mode_all(pros::E_MOTOR_BRAKE_COAST);
-  driveSide(left_motor_group, left);
-  driveSide(right_motor_group, right);
+  driveSide(left_motor_group, left, LIFT_DEV_LEFT_DRIVE);
+  driveSide(right_motor_group, right, LIFT_DEV_RIGHT_DRIVE);
 }
 
 // ─── Lift homing ─────────────────────────────────────────────────────────────
 static bool liftHomed = false;
 
 bool liftIsHomed() { return liftHomed; }
+
+bool liftZeroHere() {
+  // brake() first: it drops any target angle. A target kept across the change of zero would drive the lift.
+  lift.brake();
+  const bool ok = lift.tare_position_all() == 1;
+  if (ok) liftHomed = true; // this is the zero now: homing and the start position must not replace it
+  return ok;
+}
 
 bool updateLiftLimitSwitch() {
   static pros::Mutex switchMtx; // the watcher task and the drive loops both get here
@@ -227,36 +349,76 @@ int liftDownRpm(int requested) {
 }
 
 static constexpr double CLAW_PICKUP_MAX_DEG = 20.0;
+// A lift resting at the bottom often reads a fraction below 0: that is still down, so it can take a pin.
+static constexpr double CLAW_PICKUP_BELOW_ZERO_DEG = 5.0;
 
 bool liftInClawPickupRange() {
   if (!liftHomed) return false;
   const double angle = liftPositionDeg();
-  return angle >= LIFT_FLOOR_DEG && angle <= CLAW_PICKUP_MAX_DEG;
+  return angle >= LIFT_FLOOR_DEG - CLAW_PICKUP_BELOW_ZERO_DEG && angle <= CLAW_PICKUP_MAX_DEG;
 }
 
-void homeLift() {
-  if (updateLiftLimitSwitch()) {
+void homeLift(bool force, bool (*cancelled)()) {
+  if (cancelled && cancelled()) return;
+  bool atHome = updateLiftLimitSwitch();
+  if (atHome) {
     lift.move_velocity(0);
     return;
   }
-  if (liftHomed) return;
+  if (liftHomed && !force) return;
   const int HOME_RPM = 100;
   const uint32_t TIMEOUT_MS = 4000;
   controller.print(1, 0, "Homing lift...  ");
   lift.move_velocity(-HOME_RPM);
   const uint32_t start = pros::millis();
-  while (!updateLiftLimitSwitch() && pros::millis() - start < TIMEOUT_MS) {
+  while (pros::millis() - start < TIMEOUT_MS && !(cancelled && cancelled())) {
+    atHome = updateLiftLimitSwitch();
+    if (atHome) break;
     pros::delay(10);
   }
   lift.move_velocity(0);
   // The switch set 0 while the lift was still moving down: bring back whatever it travelled past that.
-  if (liftHomed) lift.move_absolute(LIFT_FLOOR_DEG, 60);
-  controller.rumble(liftHomed ? "." : "--");
+  const bool homed = atHome && liftHomed;
+  if (homed) lift.move_absolute(LIFT_FLOOR_DEG, 60);
+  controller.rumble(homed ? "." : "--");
+}
+
+void homeLiftArm(bool (*cancelled)(), bool allowAutonomous) {
+  constexpr int HOME_MV = 3000;
+  constexpr double STALL_RPM = 2.0;
+  constexpr uint32_t STARTUP_MS = 200, STALL_MS = 150, TIMEOUT_MS = 2500, SAMPLE_MS = 10;
+  auto canHome = [cancelled, allowAutonomous] {
+    const bool driver = !pros::competition::is_autonomous() && fieldctl::driverAllowed();
+    const bool autonomous = allowAutonomous &&
+        (fieldctl::engaged() ? fieldctl::autonomousAllowed() : pros::competition::is_autonomous());
+    return !pros::competition::is_disabled() && (driver || autonomous) && !(cancelled && cancelled());
+  };
+  if (!canHome() || !std::isfinite(claw_arm.get_actual_velocity())) return;
+
+  controller.print(1, 0, "Homing lift arm");
+  if (claw_arm.move_voltage(HOME_MV) != 1) return;
+  const uint32_t start = pros::millis();
+  uint32_t stillSince = start;
+  bool stalled = false;
+  while (pros::millis() - start < TIMEOUT_MS && canHome()) {
+    const uint32_t now = pros::millis();
+    const double velocity = claw_arm.get_actual_velocity();
+    if (!std::isfinite(velocity)) break;
+    if (now - start < STARTUP_MS || std::fabs(velocity) > STALL_RPM) stillSince = now;
+    else if (now - stillSince >= STALL_MS) {
+      stalled = true;
+      break;
+    }
+    pros::delay(SAMPLE_MS);
+  }
+  const bool stopped = claw_arm.brake() == 1;
+  const bool homed = stalled && stopped && canHome() && claw_arm.tare_position() == 1;
+  controller.rumble(homed ? "." : "--");
 }
 
 
 // ─── Operator control ────────────────────────────────────────────────────────
-void jawheadControl() {
+void jawheadControl(bool (*takeDriverMenuRequest)()) {
   // false = arcade: left stick Y drives forward/back, right stick X turns left/right.
   // true = tank (left stick -> left side, right stick -> right side), for testing each side.
   const bool kTankDrive = false;
@@ -277,19 +439,18 @@ void jawheadControl() {
   bool driveInverted = false, wasInvertBtn = false;
   uint32_t lastInvertMs = 0;
   // Tapping B (the claw) also raises the lift, so it clears whatever the claw just took.
-  const double CLAW_TAP_LIFT_DEG = 280;
-  const uint32_t CLAW_TAP_LIFT_TIMEOUT_MS = 1500; // give up if the lift cannot get there
   bool nudgeActive = false;
   double nudgeTarget = 0.0;
   uint32_t nudgeUntilMs = 0;
   // Auto-grab closes the claw and raises the lift when the sensor detects an object in pickup range.
+  // The claw rests closed: piston ON opens it, OFF closes it on the object.
   const bool CLAW_AUTO_GRAB = true;
   ClawAutoGrab autoGrab;
   int autoGrabMm = -1; // the last calibrated sensor reading, shown on the controller
-  // Raises the lift by CLAW_TAP_LIFT_DEG from its current position.
+  // Raises the lift by ClawAutoGrab::RAISE_DEG from its current position.
   auto raiseLift = [&](uint32_t now) {
-    nudgeTarget = std::max(0.0, liftPositionDeg()) + CLAW_TAP_LIFT_DEG; // from a negative reading it is counted from 0
-    nudgeUntilMs = now + CLAW_TAP_LIFT_TIMEOUT_MS;
+    nudgeTarget = std::max(0.0, liftPositionDeg()) + ClawAutoGrab::RAISE_DEG; // from a negative reading it is counted from 0
+    nudgeUntilMs = now + ClawAutoGrab::RAISE_TIMEOUT_MS;
     nudgeActive = true;
     liftTuningCancelTarget();
     lift.move_absolute(nudgeTarget, 200);
@@ -301,6 +462,20 @@ void jawheadControl() {
   homeLift();
 
   while (true) {
+    if (takeDriverMenuRequest()) {
+      liftTuningResetDriverActions();
+      driveByHand(0, 0);
+      lift.brake();
+      intake2.brake();
+      claw_arm.brake();
+      nudgeActive = false;
+      headingLocked = false;
+      driverMenuControl();
+      wasClawPistonBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_B);
+      wasOrientBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT);
+      wasInvertBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_DOWN);
+    }
+
     bool intakeIn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L1);   // L1 = intake
     bool intakeOut = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L2);  // L2 = outtake
     uint32_t nowMs = pros::millis();
@@ -322,7 +497,7 @@ void jawheadControl() {
         // Row 2: which way the drivetrain is facing (DOWN flips it).
         // and the claw sensor: D = the calibrated reading in mm (-1 no target, -2 sensor dead), GRAB = armed.
         // Every condition the auto-grab needs, so a grab that does not fire can be explained at a glance:
-        //   D = reading in mm, A = armed, Z = lift in pickup range, C = claw extended, B = busy.
+        //   D = reading in mm, A = armed, Z = lift in pickup range, C = claw extended (open), B = busy.
         controller.print(2, 0, "%c D%-3d A%dZ%dC%dB%d", driveInverted ? 'R' : 'f', autoGrabMm, autoGrab.armed ? 1 : 0,
                          liftInPickupRange ? 1 : 0, clawPistonExtended() ? 1 : 0,
                          (nudgeActive || liftTuningManualLiftBlocked()) ? 1 : 0);
@@ -341,8 +516,8 @@ void jawheadControl() {
     if (CLAW_AUTO_GRAB) {
       bool busy = nudgeActive || liftTuningManualLiftBlocked();
       autoGrabMm = distanceReadRawMm(0); // raw: the filtered value lags
-      if (autoGrab.update(autoGrabMm, liftInPickupRange, clawPistonExtended(), busy, nowMs)) {
-        setClawPiston(true);
+      if (autoGrab.update(autoGrabMm, liftInPickupRange, !clawPistonExtended(), busy, nowMs)) {
+        setClawPiston(false); // OFF = close on the object
         raiseLift(nowMs);
         controller.rumble(".");
       }
@@ -390,6 +565,10 @@ void jawheadControl() {
       headingLocked = false;
     }
 
+    liftTuningManualControl(LIFT_DEV_LEFT_DRIVE, move != 0 || turn != 0);
+    liftTuningManualControl(LIFT_DEV_RIGHT_DRIVE, move != 0 || turn != 0);
+    liftTuningManualControl(LIFT_DEV_LIFT, liftForward || liftBackward);
+
     if (kTankDrive) {
       // Tank drive for testing: left stick Y drives the left side, right stick Y the right side.
       // Inverted: the sides swap and flip, so the robot drives the other way round.
@@ -433,11 +612,14 @@ void jawheadControl() {
     // Claw arm (port 19): hold X for forward, hold A for backward. Released = it holds (brake HOLD).
     // If it moves the wrong way, flip the sign of the port in main.cpp: pros::Motor claw_arm(-19).
     const int CLAW_ARM_SPEED = 100;  // rpm (green gearset max is 200)
+    liftTuningManualControl(LIFT_DEV_CLAW_ARM, controller.get_digital(pros::E_CONTROLLER_DIGITAL_X) ||
+                                                   controller.get_digital(pros::E_CONTROLLER_DIGITAL_A));
+    liftTuningManualControl(LIFT_DEV_INTAKE, intakeIn || intakeOut);
     if (controller.get_digital(pros::E_CONTROLLER_DIGITAL_X)) {
       claw_arm.move_velocity(CLAW_ARM_SPEED);
     } else if (controller.get_digital(pros::E_CONTROLLER_DIGITAL_A)) {
       claw_arm.move_velocity(-CLAW_ARM_SPEED);
-    } else {
+    } else if (!liftTuningDeviceBusy(LIFT_DEV_CLAW_ARM)) {
       claw_arm.move_velocity(0);
     }
 
@@ -445,7 +627,7 @@ void jawheadControl() {
       intake2.move_velocity(-600);
     } else if (intakeOut) {
       intake2.move_velocity(600);
-    } else {
+    } else if (!liftTuningDeviceBusy(LIFT_DEV_INTAKE)) {
       intake2.move_velocity(0);
     }
 

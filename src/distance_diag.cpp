@@ -449,9 +449,9 @@ void distanceDiagControl() {
         }
         updateLiftLimitSwitch();
         // The diagnostic closes the claw in the pickup range without raising the lift.
-        if (autoClaw.update(distanceReadMm(0), liftInClawPickupRange(), clawPistonExtended(), false, now)) {
-            setClawPiston(true);
-            std::snprintf(note, sizeof(note), "In the claw (0-10 mm): claw ON");
+        if (autoClaw.update(distanceReadMm(0), liftInClawPickupRange(), !clawPistonExtended(), false, now)) {
+            setClawPiston(false); // OFF = close on the object
+            std::snprintf(note, sizeof(note), "In the claw (0-10 mm): claw OFF (grab)");
             noteUntilMs = now + 3000;
             controller.rumble(".");
         }

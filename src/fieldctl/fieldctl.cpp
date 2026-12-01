@@ -50,6 +50,11 @@ bool vexnet() { return vexnetOn; }
 
 bool engaged() { return vexnetOn && snapshot().engaged; }
 
+bool autonomousAllowed() {
+  const State s = snapshot();
+  return vexnetOn && s.engaged && s.enabled && s.autoPeriod && !signalLost(s);
+}
+
 bool driverAllowed() {
   if (!vexnetOn)
     return true;

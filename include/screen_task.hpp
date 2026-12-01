@@ -20,6 +20,9 @@ struct ScreenConfig {
     // True while something else (PID tuner, point planner) owns the brain screen.
     std::function<bool()> screenBusy = [] { return false; };
 
+    std::function<bool()> driverMenuAvailable = [] { return false; };
+    std::function<void()> onDriverMenuTap = [] {};
+
     // Optional autonomous selector. selectedAuton is updated when a routine is
     // tapped, then onAutonSelected runs (e.g. to save the choice to the SD card).
     const std::vector<std::string> *autonNames = nullptr;

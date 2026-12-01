@@ -77,6 +77,7 @@ void startScreenTask(ScreenConfig config) {
         int lastBattery = INT_MIN;
         int lastFieldMode = -1;
         bool lastVexnet = !fieldctl::vexnet();
+        bool lastDriverMenuAvailable = false;
         bool lastStressModalOpen = false;
         bool lastPickerOpen = false;
         int lastAuton = -1;
@@ -96,6 +97,7 @@ void startScreenTask(ScreenConfig config) {
             pros::screen_touch_status_s_t touch = pros::screen::touch_status();
             uint32_t nowMs = pros::millis();
             bool hasAutons = cfg.autonNames && cfg.selectedAuton && !cfg.autonNames->empty();
+            bool driverMenuAvailable = cfg.driverMenuAvailable();
 
             // ── Input Detection ──
             static bool wasTouched = false;
@@ -114,6 +116,8 @@ void startScreenTask(ScreenConfig config) {
                         cfg.onAutonSelected();
                     }
                     if (hit != -1) autonPickerOpen = false;
+                } else if (!forceRedraw && driverMenuAvailable && hitDriverMenu(touch.x, touch.y)) {
+                    cfg.onDriverMenuTap();
                 } else if (hitVexnetSwitch(touch.x, touch.y)) {
                     // VEXNET switch: on = robot waits disabled for the VEXNET gamemaster,
                     // off = normal driving (practice).
@@ -131,6 +135,7 @@ void startScreenTask(ScreenConfig config) {
             cfg.readMotors(state);
             state.battery = (int)pros::battery::get_capacity();
             state.vexnet = fieldctl::vexnet();
+            state.showDriverMenu = driverMenuAvailable;
             state.fieldMode = !state.vexnet               ? PRACTICE
                               : !fieldctl::engaged()      ? WAITING
                               : fieldctl::driverAllowed() ? DRIVER
@@ -187,6 +192,7 @@ void startScreenTask(ScreenConfig config) {
             // changes redraw instantly. Live telemetry (motor temps, battery) is
             // throttled to a few times a second -- while driving it changes almost every loop.
             bool interactiveChanged = forceRedraw || state.vexnet != lastVexnet || state.fieldMode != lastFieldMode ||
+                                      driverMenuAvailable != lastDriverMenuAvailable ||
                                       stressModalOpen != lastStressModalOpen || stressKey != lastStressKey ||
                                       autonPickerOpen != lastPickerOpen || state.selectedAuton != lastAuton;
             bool telemetryChanged = state.battery != lastBattery || tempsNow != lastTemps;
@@ -205,6 +211,7 @@ void startScreenTask(ScreenConfig config) {
             lastTemps = tempsNow;
             lastFieldMode = state.fieldMode;
             lastVexnet = state.vexnet;
+            lastDriverMenuAvailable = driverMenuAvailable;
             lastStressModalOpen = stressModalOpen;
             lastStressKey = stressKey;
             lastPickerOpen = autonPickerOpen;

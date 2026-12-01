@@ -5,6 +5,7 @@
 #include "functions.hpp"
 #include "lift_tuning.hpp"
 #include "pid_tuner.hpp"
+#include "run_log.hpp"
 #include "path_planner.hpp"
 #include "lemlib/api.hpp"
 #include "motors.hpp"
@@ -14,6 +15,7 @@
 #include "pros/rtos.hpp"
 #include "screen_task.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -29,8 +31,14 @@
 const bool VEXNET_ENABLED = false;
 
 // true:  when driver control starts, open the driver menu straight away
-// false: open it only if DPAD-LEFT is held as driver control starts (otherwise the robot just drives)
+// false: start on the dashboard unless DPAD-LEFT is held
 constexpr bool START_IN_DRIVER_MENU = false;
+
+static std::atomic<bool> driverMenuRequested{false};
+
+static bool driverMenuAvailable() {
+    return !pros::competition::is_disabled() && !pros::competition::is_autonomous() && fieldctl::driverAllowed();
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Motor & sensor definitions
@@ -50,29 +58,45 @@ pros::adi::DigitalIn lift_limit_switch('D');
 // branch's robot; re-measure for this one). 360.0 = no correction.
 constexpr double INERTIAL_SCALE = 355.43;
 ScaledImu imu(21, INERTIAL_SCALE);
-pros::Rotation verticalRotation(-1);    // vertical tracking wheel (negative port = reversed so pushing forward reads positive)
-pros::Rotation horizontalRotation(-20); // horizontal tracking wheel (negative port = reversed so pushing right makes X rise)
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
 
 // ─── LemLib Setup ───
 // Robot body size, inches (not used by LemLib; for reference / planner use).
-constexpr double ROBOT_WIDTH = 13.5;
-constexpr double ROBOT_LENGTH = 14.5;
+constexpr double ROBOT_WIDTH = 13.25;
+constexpr double ROBOT_LENGTH = 17.25;
 constexpr double TRACK_WIDTH = 10.744;
 constexpr double DRIVE_RPM = 450;
-// Tracking wheel distance from the tracking centre, inches (signed). Diameters are the effective
-// 2" calibrated on the debi branch -- re-calibrate from a 48in push if odometry distances are off.
-constexpr float VERTICAL_WHEEL_DIAMETER = 2.0365; // 2 * 24 / 23.57 (pushed 24 in, read 23.57)
-constexpr float HORIZONTAL_WHEEL_DIAMETER = 2;
-constexpr float VERTICAL_WHEEL_OFFSET = -0.638;
-constexpr float HORIZONTAL_WHEEL_OFFSET = -3.399;
-lemlib::TrackingWheel verticalTracking(&verticalRotation, VERTICAL_WHEEL_DIAMETER, VERTICAL_WHEEL_OFFSET);
-lemlib::TrackingWheel horizontalTracking(&horizontalRotation, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_WHEEL_OFFSET);
+// Remote Touch writes the active and previous tracking wheel diameters here, in inches.
+constexpr float VERTICAL_WHEEL_DIAMETER = 2.1087315;
+constexpr float HORIZONTAL_WHEEL_DIAMETER = 2.0869565f;
+constexpr float PREVIOUS_VERTICAL_WHEEL_DIAMETER = 2.0931906f;
+constexpr float PREVIOUS_HORIZONTAL_WHEEL_DIAMETER = 2;
+// Tracking wheel distance from the tracking centre, in signed inches.
+constexpr float VERTICAL_WHEEL_OFFSET = 0.392;
+constexpr float HORIZONTAL_WHEEL_OFFSET = 3.587;
+// Sensor turns per tracking wheel revolution.
+constexpr float VERTICAL_TRACKING_RATIO = 1;
+constexpr float HORIZONTAL_TRACKING_RATIO = 1;
+CalibratedRotation verticalRotation(1, VERTICAL_WHEEL_DIAMETER, VERTICAL_TRACKING_RATIO);
+CalibratedRotation horizontalRotation(-20, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_TRACKING_RATIO);
+lemlib::TrackingWheel verticalTracking(&verticalRotation, VERTICAL_WHEEL_DIAMETER, VERTICAL_WHEEL_OFFSET,
+                                      VERTICAL_TRACKING_RATIO);
+lemlib::TrackingWheel horizontalTracking(&horizontalRotation, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_WHEEL_OFFSET,
+                                        HORIZONTAL_TRACKING_RATIO);
 
-lemlib::Drivetrain drivetrain(&left_motor_group, &right_motor_group, TRACK_WIDTH, lemlib::Omniwheel::NEW_325, DRIVE_RPM, 2);
+// The autonomous front is opposite the manual drive orientation. Swap sides
+// and reverse their powers so translation flips while a turn keeps its sign.
+static std::vector<std::int8_t> reversedPorts(const pros::MotorGroup& group) {
+    auto ports = group.get_port_all();
+    for (auto& port : ports) port = -port;
+    return ports;
+}
+static pros::MotorGroup chassisLeft(reversedPorts(right_motor_group), pros::MotorGears::green);
+static pros::MotorGroup chassisRight(reversedPorts(left_motor_group), pros::MotorGears::green);
+lemlib::Drivetrain drivetrain(&chassisLeft, &chassisRight, TRACK_WIDTH, lemlib::Omniwheel::NEW_325, DRIVE_RPM, 2);
 lemlib::OdomSensors sensors(&verticalTracking, nullptr, &horizontalTracking, nullptr, &imu);
 lemlib::ControllerSettings lateral_controller(40, 0, 190, 3, 1, 100, 3, 500, 20);
-lemlib::ControllerSettings angular_controller(13, 0, 90, 0, 0, 0, 0, 0, 0);
+lemlib::ControllerSettings angular_controller(13, 0, 90, 0, 1, 100, 3, 500, 0);
 lemlib::ExpoDriveCurve throttle_curve(3, 10, 1.019);
 lemlib::ExpoDriveCurve steer_curve(3, 10, 1.019);
 
@@ -93,8 +117,9 @@ void initialize() {
     startLiftLimitSwitchWatcher();
 
     claw_arm.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);  // holds its position when Y / RIGHT are released
-    liftTuningLoad();  // lift levels / start position / motor functions from the SD card (or the built-in defaults)
+    liftTuningLoad();  // lift levels / start position / motor functions, as built into the code
     dashboard::showSplash("Calibrating IMU...", "Keep the robot still");
+    trackingCalibrationInitialize(PREVIOUS_VERTICAL_WHEEL_DIAMETER, PREVIOUS_HORIZONTAL_WHEEL_DIAMETER);
     chassis.calibrate();
 
     dashboard::ScreenConfig screen;
@@ -106,12 +131,21 @@ void initialize() {
         mechanisms.push_back(dashboard::readMotor(claw_arm, "CARM", "Claw Arm"));
         s.centerRight = {"MECHANISMS", mechanisms};
     };
-    // The driver menu and the tools it opens (PID tuner / point planner / lift tuner) own the brain screen
-    screen.screenBusy = [] { return driverMenuActive || pidTunerActive || pathPlannerActive || liftTunerActive; };
+    // The menu keeps screen ownership while any of its tools are open.
+    screen.screenBusy = [] { return driverMenuActive.load(); };
+    screen.driverMenuAvailable = [] {
+        const bool available = driverMenuAvailable();
+        if (!available) driverMenuRequested = false;
+        return available;
+    };
+    screen.onDriverMenuTap = [] { driverMenuRequested = true; };
     dashboard::startScreenTask(screen);
 }
 
 void opcontrol() {
+    runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
+    driverMenuRequested = false;
+    trackingCalibrationClose();
     // Hold DPAD-LEFT when driver control starts to open the driver menu (PID TUNING / PATH PLANNER /
     // LIFT TUNER / TEST MOTORS / MOTOR TEMPS -- see driver_menu.cpp). With nothing held the robot
     // just drives. Tapping DRIVE in the menu also falls through to normal driving.
@@ -126,10 +160,26 @@ void opcontrol() {
         pros::delay(20);
     }
 
-    if (enterMenu) driverMenuControl();
-    jawheadControl();
+    homeLiftArm();
+    if (enterMenu) {
+        driverMenuControl();
+        driverMenuRequested = false;
+    }
+    jawheadControl([] { return driverMenuRequested.exchange(false) && driverMenuAvailable(); });
 }
 void autonomous() {
+    driverMenuRequested = false;
+    if (pros::competition::is_autonomous()) driverMenuActive = false;
+    trackingCalibrationClose();
     homeLift();
+    runlog::begin("autonomous"); // recorded; sent to the laptop afterwards (tools/run_reports/)
     runAutonomous();
+    runlog::end("DONE");
+}
+
+void disabled() {
+    runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
+    driverMenuRequested = false;
+    driverMenuActive = false;
+    trackingCalibrationClose();
 }

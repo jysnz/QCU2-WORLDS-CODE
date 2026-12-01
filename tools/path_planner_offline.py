@@ -26,7 +26,7 @@ def main():
     root.withdraw()                 # the planner is its own window
     win = PlannerWindow(root, OfflineLink())
     win.title("Path Planner -- offline (no robot)")
-    win.protocol("WM_DELETE_WINDOW", root.destroy)
+    win.protocol("WM_DELETE_WINDOW", lambda: win.confirmClose() and root.destroy())
     root.mainloop()
 
 

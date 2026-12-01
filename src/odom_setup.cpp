@@ -2,6 +2,7 @@
 #include "driver_menu.hpp"
 #include "lemlib/api.hpp"
 #include "motors.hpp"
+#include "pros/error.h"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
 #include <cmath>
@@ -48,7 +49,10 @@ float wrap360(float deg) {
   return deg < 0 ? deg + 360.0f : deg;
 }
 
-double rotationDegrees(pros::Rotation &rot) { return rot.get_position() / 100.0; } // centidegrees
+double rotationDegrees(CalibratedRotation &rot) {
+  const auto raw = rot.rawPosition();
+  return raw == PROS_ERR ? NAN : raw / 100.0;
+}
 
 void fillRoundedRect(int x0, int y0, int x1, int y1, int r, uint32_t color) {
   pros::screen::set_pen(color);
@@ -145,9 +149,9 @@ void setMode(Mode m) {
 
 // Effective diameter = distance pushed / how far the wheel turned, so it does not
 // depend on the diameter currently in main.cpp. Returns -1 if the wheel barely moved.
-double wheelDiameter(pros::Rotation &rot, const char *name) {
-  double turns = std::abs(rotationDegrees(rot) - rotStart) / 360.0;
-  if (turns < 0.05) {
+double wheelDiameter(CalibratedRotation &rot, const char *name) {
+  double turns = rot.wheelTurns(rotationDegrees(rot) - rotStart);
+  if (!std::isfinite(turns) || turns < 0.05) {
     printf("ODOM %s: wheel barely moved (%.3f turns) - check the port / that it touches the floor\n",
            name, turns);
     return -1;
@@ -223,6 +227,7 @@ void finishSpinCal() {
 } // namespace
 
 void odomSetupControl() {
+  trackingCalibrationOpen();
   mode = Mode::IDLE;
   snprintf(status, sizeof(status), "tap a button");
   pros::delay(100); // let the HUD task finish its current frame
@@ -232,6 +237,8 @@ void odomSetupControl() {
   drawStatus();
 
   bool wasTouched = false;
+  bool wasLaptopBusy = false;
+  uint32_t lastReadout = pros::millis() - 100;
   while (true) {
     pros::screen_touch_status_s_t touch = pros::screen::touch_status();
     bool press = touch.touch_status == pros::E_TOUCH_PRESSED && !wasTouched;
@@ -243,13 +250,18 @@ void odomSetupControl() {
     // A tap from the laptop mirror counts like a real one (see driver_menu.cpp).
     if (!press && takeRemoteTouch(x, y))
       press = true;
-    if (driverMenuLeaveRequested()) return; // top-right corner held, or LEAVE from the laptop
+    if (driverMenuLeaveRequested()) break;
+    const bool laptopBusy = trackingCalibrationTick(mode != Mode::IDLE);
+    if (laptopBusy != wasLaptopBusy) {
+      setStatus(laptopBusy ? "laptop calibration active; B stops" : "tap a button");
+      wasLaptopBusy = laptopBusy;
+    }
 
-    if (press) {
+    if (press && (!laptopBusy || inRect(kBack, x, y))) {
       if (inRect(kBack, x, y)) {
         controller.rumble(".");
         printf("ODOM SETUP EXIT\n");
-        return; // back to the driver menu
+        break;
       }
       if (inRect(kBtn[0], x, y)) {
         zeroAll();
@@ -269,7 +281,11 @@ void odomSetupControl() {
       }
     }
 
-    drawReadout();
-    pros::delay(50);
+    if (pros::millis() - lastReadout >= 100) {
+      lastReadout = pros::millis();
+      drawReadout();
+    }
+    pros::delay(20);
   }
+  trackingCalibrationClose();
 }

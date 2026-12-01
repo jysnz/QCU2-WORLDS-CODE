@@ -105,7 +105,7 @@ class VexcomLink:
                     if self.debug:
                         print("<", line)
                     self.lines.put(line)
-                elif line.startswith(("PID|", "CSV,")):
+                elif line.startswith(("PID|", "CSV,", "LOG|")):
                     self.pid_lines.put(line.rstrip("\r\n"))
         if not self.stop:
             self.dead = True
@@ -132,9 +132,9 @@ class VexcomLink:
                 print(">", line)
             self.out.put(line)
 
-    def close(self):
+    def close(self, discard_pending=False):
         t = time.time()
-        while not self.out.empty() and time.time() - t < 2:   # let anything queued go out first
+        while not discard_pending and not self.out.empty() and time.time() - t < 2:
             time.sleep(0.05)
         self.stop = True
         try:

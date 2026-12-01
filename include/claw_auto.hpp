@@ -10,6 +10,8 @@
 struct ClawAutoGrab {
   static constexpr int MAX_MM = 10;             // a reading of 0..MAX_MM means something is in the claw
   static constexpr uint32_t REARM_AFTER_MS = 300;  // out of that zone this long = the object is gone
+  static constexpr double RAISE_DEG = 280;         // how far the lift goes up once it has the object
+  static constexpr uint32_t RAISE_TIMEOUT_MS = 1500;  // give up if the lift cannot get there
 
   bool armed = true;
 

@@ -1,0 +1,25 @@
+RUN REPORT  #1  plan  DONE  0.00 s  (0 samples every 20 ms)
+WARNING: the link dropped data: 0/139 samples, 3/28 events arrived.
+WARNING: only 8 of 68 lines of this recording arrived, even after asking the robot again (0 requests sent, the robot acknowledged 0). What follows is what did arrive.
+
+SENSOR CHECK (the IMU and both rotation sensors against the drive motors, every 20 ms of the run)
+  IMU                                          LOOKS WRONG, see below
+  forward wheel (vertical rotation sensor)     no totals arrived; only 4 step(s) checked (the rest did not arrive)
+  sideways wheel (horizontal rotation sensor)  no totals arrived; only 4 step(s) checked (the rest did not arrive)
+  turning: IMU -46.7 deg in total, drive wheels +31.2  [only the steps that arrived]
+  driving: forward tracking wheel 28.3 in, drive motors 32.0 in; most the robot tipped 2.9 deg
+  per step:   turn IMU / wheels (deg)   forward wheel / motors (in)   slid sideways (in)   tilt (deg)
+   step 0 moveToPoint         -76.6 /  +86.1       +21.2 /  +23.4      -2.1      2.9   <-- turn
+   step 6 turnToHeading       +62.4 /  -90.3        -4.1 /   -5.0      +1.2      1.5   <-- turn
+   step 8 moveToPoint         -32.5 /  +35.4        -3.0 /   -3.6      +0.6      1.4
+  LOOKS WRONG:
+   - step 0 moveToPoint: the IMU turned -76.6 deg but the drive wheels turned the robot about +86.1 deg (-162.8 deg apart). Either the IMU mis-read this or a wheel spun / the robot was knocked round.
+   - step 6 turnToHeading: the IMU turned +62.4 deg but the drive wheels turned the robot about -90.3 deg (+152.7 deg apart). Either the IMU mis-read this or a wheel spun / the robot was knocked round.
+
+STEPS (end error = robot vs the simulator when the next step began)
+    9 waitUntilDone     5.70 s +-5.70 s
+
+EVENTS
+    1.25 s  step   0  step 0 end 1251 ms                           (-7.8, -37.7) 281.7 deg
+    2.20 s  step   3  step 3 end 0 ms                              (-3.2, -34.3) 139.0 deg
+    5.70 s  step   9  step 9 begin                                 (-1.0, -27.6) 184.8 deg

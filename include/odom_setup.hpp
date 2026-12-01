@@ -19,7 +19,9 @@
 //   SPIN CAL    turn the robot in place by hand (3+ full turns, tap DONE). Prints
 //               the tracking wheel offsets: tracker distance / heading in radians.
 //
-// Results are shown on the brain and printed to `pros terminal`; copy them into
+// Brain diagnostic results are shown on the brain and printed to `pros terminal`; copy them into
 // VERTICAL_WHEEL_DIAMETER / HORIZONTAL_WHEEL_DIAMETER and the TrackingWheel offsets
-// in main.cpp. Do WHEEL CAL first -- SPIN CAL's distances use the diameters in main.cpp.
+// in main.cpp. SPIN CAL uses the active tracking wheel diameters.
+// The Remote Touch laptop interface also offers 24-inch wheel calibration,
+// verification, and writing wheel diameters to main.cpp for the next firmware upload.
 void odomSetupControl();

@@ -68,6 +68,9 @@ struct Rect {
     int x0, y0, x1, y1;
 };
 
+static constexpr Rect DRIVER_MENU_BUTTON{268, SUMMARY_Y0, CENTER_X1, SUMMARY_Y1};
+static bool driverMenuVisible = false;
+
 static uint32_t tempColor(const MotorReading &m) {
     return !m.connected ? TEXT_MUTED : (m.temp < WARM_C ? OK : (m.temp < HOT_C ? WARM : HOT));
 }
@@ -169,19 +172,27 @@ static void drawSummary(const State &s) {
     else if (unplugged) snprintf(title, sizeof(title), "CHECK WIRING");
     else snprintf(title, sizeof(title), "ALL COOL");
 
-    if (unplugged) snprintf(detail, sizeof(detail), "%d of %d motors not detected", unplugged, total);
-    else if (hot) snprintf(detail, sizeof(detail), "Hot motors are losing power");
-    else if (warm) snprintf(detail, sizeof(detail), "Let them rest when you can");
-    else snprintf(detail, sizeof(detail), "All %d motors running normally", total);
+    if (unplugged) {
+        snprintf(detail, sizeof(detail), s.showDriverMenu ? "%d of %d disconnected" : "%d of %d motors not detected",
+                 unplugged, total);
+    } else if (hot) {
+        snprintf(detail, sizeof(detail), "%s", s.showDriverMenu ? "Power limited" : "Hot motors are losing power");
+    } else if (warm) {
+        snprintf(detail, sizeof(detail), "%s", s.showDriverMenu ? "Let motors rest" : "Let them rest when you can");
+    } else {
+        snprintf(detail, sizeof(detail), s.showDriverMenu ? "%d motors normal" : "All %d motors running normally", total);
+    }
 
-    frame.card(CENTER_X0, SUMMARY_Y0, CENTER_X1, SUMMARY_Y1, 8, hot ? mixColor(TILE, HOT, 40) : TILE,
+    const int summaryRight = s.showDriverMenu ? DRIVER_MENU_BUTTON.x0 - 8 : CENTER_X1;
+    frame.card(CENTER_X0, SUMMARY_Y0, summaryRight, SUMMARY_Y1, 8, hot ? mixColor(TILE, HOT, 40) : TILE,
                hot || warm ? col : TILE_EDGE);
     frame.fillRoundRect(CENTER_X0 + 5, SUMMARY_Y0 + 8, CENTER_X0 + 9, SUMMARY_Y1 - 8, 2, col);
-    frame.text(FONT_LARGE, CENTER_X0 + 18, SUMMARY_Y0 + 3, title, col);
+    frame.text(s.showDriverMenu ? FONT_MEDIUM : FONT_LARGE, CENTER_X0 + 18,
+               SUMMARY_Y0 + (s.showDriverMenu ? 7 : 3), title, col);
     frame.text(FONT_SMALL, CENTER_X0 + 18, SUMMARY_Y0 + 29, detail, TEXT_DIM);
 
     // Hottest motor, right-aligned
-    if (hottest) {
+    if (hottest && !s.showDriverMenu) {
         char temp[12];
         snprintf(temp, sizeof(temp), "%.0f°", hottest->temp);
         int titleEnd = CENTER_X0 + 18 + frame.textWidth(FONT_LARGE, title);
@@ -193,6 +204,13 @@ static void drawSummary(const State &s) {
             frame.text(FONT_SMALL, CENTER_X1 - 12, SUMMARY_Y0 + 29, hottest->name, TEXT_DIM, Canvas::RIGHT);
         }
     }
+}
+
+static void drawDriverMenuButton() {
+    const Rect &r = DRIVER_MENU_BUTTON;
+    frame.card(r.x0, r.y0, r.x1, r.y1, 8, mixColor(TILE, INFO, 35), INFO);
+    frame.text(FONT_MEDIUM, (r.x0 + r.x1) / 2, (r.y0 + r.y1 - FONT_MEDIUM.lineHeight) / 2,
+               "DRIVER MENU", TEXT, Canvas::CENTER);
 }
 
 // One motor: name top-left, temperature right, heat gauge (20-70C) along the bottom.
@@ -319,6 +337,7 @@ void render(const State &s) {
     bool hasAutons = s.autonNames && !s.autonNames->empty();
     autonCardY0 = -1;
     pickerCount = 0;
+    driverMenuVisible = s.showDriverMenu && !s.stressModalOpen && !(hasAutons && s.autonPickerOpen);
 
     if (hasAutons && s.autonPickerOpen) {
         drawAutonPicker(s);
@@ -330,6 +349,7 @@ void render(const State &s) {
         drawFieldMode(s.fieldMode);
         drawVexnetSwitch(s.vexnet);
         drawSummary(s);
+        if (s.showDriverMenu) drawDriverMenuButton();
 
         drawColumn(COL_LEFT_DRIVE, SIDE_TITLE_Y, SIDE_TILES_Y, SIDE_W, SIDE_MAX_TILES, s.leftDrive);
         drawColumn(COL_RIGHT_DRIVE, SIDE_TITLE_Y, SIDE_TILES_Y, SIDE_W, SIDE_MAX_TILES, s.rightDrive);
@@ -362,6 +382,10 @@ void render(const State &s) {
 
 bool hitVexnetSwitch(int x, int y) {
     return pickerCount == 0 && inRect(x, y, {SWITCH_X0, 0, SWITCH_X1, PILL_Y1}, TOUCH_SLOP);
+}
+
+bool hitDriverMenu(int x, int y) {
+    return driverMenuVisible && inRect(x, y, DRIVER_MENU_BUTTON, 3);
 }
 
 bool hitStressDismiss(int x, int y) { return inRect(x, y, {DISMISS_X0, DISMISS_Y0, DISMISS_X1, DISMISS_Y1}, TOUCH_SLOP); }

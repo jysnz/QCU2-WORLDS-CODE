@@ -5,15 +5,37 @@
 #include <sys/_intsup.h>
 
 void drivetrainReset();
+bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed = 127,
+             bool forwards = true, float reach = 0, float decelRange = 0, float decelSpeed = 40,
+             bool wallPin = false, bool useVision = false, bool useIR = true, bool usePose = false,
+             float earlyExitRange = 2, bool (*cancelled)() = nullptr);
+
+// Takes the pin at the matchload, then raises the lift by ClawAutoGrab::RAISE_DEG. The claw opens
+// when its piston is ON and grabs when it is OFF. Blocks until done.
+//   fromIntake true:   no sensor; the intake runs inward for waitMs.
+//   useSensor true:    waits up to waitMs for the claw sensor to see the pin (0..ClawAutoGrab::MAX_MM)
+//                      and closes as soon as it does. If it never does: with stopIfNoPin the
+//                      pickup fails, otherwise the claw closes anyway and the run carries on.
+//   useSensor false:   the robot has no sensor: the claw closes straight away.
+// waitRaise false returns as soon as the lift has been told to go up, so the robot can drive off
+// while it is still rising.
+// Returns false -- with the claw closed -- when stopIfNoPin applies, the lift is not down in the
+// pickup range, or the run was cancelled. A routine must not go on after that.
+bool pinPickup(bool fromIntake, int waitMs, bool useSensor = true, bool stopIfNoPin = false,
+               bool waitRaise = true, bool (*cancelled)() = nullptr);
 
 // Manual driving (-127..127 per side). A side given 0 freewheels: no braking, no holding voltage.
 void driveByHand(int left, int right);
 // A stick reading this close to centre counts as released (a resting stick often reads 1 to 3).
 constexpr int DRIVE_STICK_DEADBAND = 5;
 
-// Lowers the lift to the limit switch on the first successful home of a program run.
-void homeLift();
+// Lowers the lift to the limit switch. Force repeats homing for a planner reset.
+void homeLift(bool force = false, bool (*cancelled)() = nullptr);
+// Moves the arm motor in its positive direction and zeroes it at the end stop.
+void homeLiftArm(bool (*cancelled)() = nullptr, bool allowAutonomous = false);
 bool liftIsHomed();
+// Calls the lift's present angle 0 without moving it (the laptop tool's "Set lift to 0").
+bool liftZeroHere();
 // Polls the bottom switch and returns whether it is held. Sets the encoder zero on each press, and again
 // where the lift comes to rest: on the switch, or just above it after bouncing off.
 bool updateLiftLimitSwitch();
@@ -21,7 +43,7 @@ bool updateLiftLimitSwitch();
 // control, autonomous, the menu and the tools. Call it from initialize().
 void startLiftLimitSwitchWatcher();
 
-void jawheadControl();
+void jawheadControl(bool (*takeDriverMenuRequest)());
 
 void testAllMotorDirections();
 

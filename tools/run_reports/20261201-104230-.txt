@@ -1,0 +1,34 @@
+RUN REPORT  #2  ?  INCOMPLETE  10.19 s  (55 samples every 20 ms)
+start pose (0.4, -57.2) -0.0 deg   end pose (-33.4, -39.5) 135.3 deg
+WARNING: only 30 of ? lines of this recording arrived, even after asking the robot again (0 requests sent, the robot acknowledged 0). What follows is what did arrive.
+
+SENSOR CHECK (the IMU and both rotation sensors against the drive motors, every 20 ms of the run)
+  IMU                                          no totals arrived; only 1 step(s) checked (the rest did not arrive)
+  forward wheel (vertical rotation sensor)     no totals arrived; only 1 step(s) checked (the rest did not arrive)
+  sideways wheel (horizontal rotation sensor)  no totals arrived; only 1 step(s) checked (the rest did not arrive)
+  turning: IMU +0.2 deg in total, drive wheels +7.7  [only the steps that arrived]
+  driving: forward tracking wheel 0.0 in, drive motors 0.1 in; most the robot tipped 0.5 deg
+  per step:   turn IMU / wheels (deg)   forward wheel / motors (in)   slid sideways (in)   tilt (deg)
+   step 20                     +0.2 /   +7.7        +0.0 /   +0.1      +0.0      0.5
+  NO VERDICT: nothing wrong in what arrived, but part of the IMU-against-wheels comparison is missing.
+  This run cannot say whether the IMU is at fault. Run again over the USB cable for a whole recording.
+
+EVENTS
+    1.01 s  step   3  drv R 4.5V rpm 0..56 1375mA 50C m1           (4.0, -55.4) -94.9 deg
+    1.91 s  step   3  drv L 8.5V rpm 60..85 1707mA 50C m1          (-14.8, -57.6) -95.3 deg
+    1.91 s  step   3  drv R 6.2V rpm 59..121 885mA 50C m1          (-14.8, -57.6) -95.3 deg
+    2.81 s  step   3  drv L 6.5V rpm 87..137 1028mA 50C m1         (-41.9, -59.5) -91.5 deg
+    3.11 s  step   5  drv R 6.4V rpm 0..133 277mA 50C m1           (-51.1, -60.0) -87.0 deg
+    4.61 s  step   7  drv L 0.0V rpm -7..-3 0mA 50C m0             (-56.1, -59.5) -90.4 deg
+    5.21 s  step   9  drv L -4.7V rpm -44..-20 1259mA 50C m1       (-56.0, -59.6) -89.8 deg
+    5.21 s  step   9  drv R -5.7V rpm -49..0 1399mA 50C m1         (-56.0, -59.6) -89.8 deg
+    5.76 s  step  11  step 11 begin                                (-46.5, -59.5) -90.0 deg
+    5.81 s  step  11  drv L 5.6V rpm 19..28 1718mA 50C m1          (-46.5, -59.5) -90.0 deg
+    6.41 s  step  11  drv R -5.4V rpm -37..0 2362mA 50C m1         (-47.8, -60.8) -32.9 deg
+    7.61 s  step  15  drv L 8.5V rpm 56..110 1805mA 50C m1         (-44.5, -50.2) 37.1 deg
+    8.51 s  step  15  drv L 4.8V rpm 10..18 1784mA 50C m1          (-33.0, -39.4) 142.2 deg
+    9.11 s  step  15  drv R 0.0V rpm 0..0 0mA 50C m1               (-32.7, -39.1) 145.4 deg
+   10.01 s  step  17  drv L -3.3V rpm 0..0 1405mA 50C m1           (-33.4, -39.5) 135.2 deg
+   10.01 s  step  17  drv R 3.3V rpm 0..0 1420mA 50C m1            (-33.4, -39.5) 135.2 deg
+   10.13 s  step  18  step 18 begin                                (-33.4, -39.5) 135.2 deg
+   10.13 s  step  19  step 19 begin                                (-33.4, -39.5) 135.2 deg

@@ -477,6 +477,33 @@ void zeroPoseForRun() {
   printf("POSE ZEROED\n");
 }
 
+// Include motion after LemLib releases the drive in the linear test result.
+static void brakeAndMeasureDrive(float target, float startY, TestResult &result) {
+  const auto leftMode = left_motor_group.get_brake_mode();
+  const auto rightMode = right_motor_group.get_brake_mode();
+  chassis.setBrakeMode(pros::E_MOTOR_BRAKE_BRAKE);
+  left_motor_group.brake();
+  right_motor_group.brake();
+  float anchor = chassis.getPose().y;
+  unsigned quietMs = 0;
+  for (unsigned elapsed = 0; elapsed < 500 && quietMs < 100; elapsed += 10) {
+    pros::delay(10);
+    const float y = chassis.getPose().y;
+    result.finalError = target - y;
+    if ((target - startY) * result.finalError < 0)
+      result.overshoot = std::max(result.overshoot, std::abs(result.finalError));
+    if (std::abs(y - anchor) > 0.02f) {
+      anchor = y;
+      quietMs = 0;
+    } else {
+      quietMs += 10;
+    }
+  }
+  if (std::abs(result.finalError) >= kLateralSettleBand) result.settleMs = -1;
+  left_motor_group.set_brake_mode_all(leftMode);
+  right_motor_group.set_brake_mode_all(rightMode);
+}
+
 static TestResult runTest(bool angular, const TestSpec &spec) {
   const float settleBand = angular ? kAngularSettleBand : kLateralSettleBand;
   const float target = spec.target;
@@ -590,6 +617,7 @@ static TestResult runTest(bool angular, const TestSpec &spec) {
   // (sweep) can't reconstruct the PID object while this one is still
   // wrapping up.
   chassis.waitUntilDone();
+  if (!angular) brakeAndMeasureDrive(target, startVal, res);
   res.durationMs = (int)(pros::millis() - start);
 
   lastLabel = spec.label;
@@ -769,6 +797,7 @@ static void runSweep(bool angular) {
     // chassis released) before the next leg reconstructs the PID via
     // applyGains() -- otherwise the next leg can corrupt this one mid-flight.
     chassis.waitUntilDone();
+    if (!angular) brakeAndMeasureDrive(target, startVal, res);
     res.durationMs = (int)(pros::millis() - start);
 
     lastLabel = spec.label;

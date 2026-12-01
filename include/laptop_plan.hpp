@@ -13,12 +13,10 @@
 //   PLAN STOP                          cancel the run
 //   POSE x y th                        set the chassis pose (the planner's start pose)
 //   DRIVE l r                          drive the sides (WASD on the laptop); stops 0.4 s after the last one
-//   ROBOT HOME                         claw on, lift homed: the robot's starting configuration
+//   ROBOT HOME [x y th]                home the lift and arm; with a pose, also reset the plan and pose
 // Brain -> laptop:  RUI|PLANNER|<status 0 idle 1 running 2 done 3 cancelled>|<block>|<count>|<x>|<y>|<th>|<x,y;x,y;..>
 //
-// Block kinds the robot runs: 0-5 the six LemLib motions, 6 wait, 7 setPose, 8 waitUntilDone, 10 claw
-// (extend / retract), 11 homeLift. The kinds that need hardware this robot does not have (9 liftToLevel,
-// 12 goToPin, 13 shootToGoal, 14 autoGrabPin, 16 odomReset) are skipped, and the screen says how many.
+// The runner supports chassis motions, waits, pose, lift levels, claw, homing and pin pickup.
 void laptopPlanScreen();
 
 // Called by the USB link reader for every line it does not handle itself; ignores lines that are not planner

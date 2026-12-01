@@ -30,5 +30,6 @@ bool vexnet();
 void init(std::function<void()> stopAll, std::function<void()> autonomous);
 
 bool engaged();        // a match has the robot
+bool autonomousAllowed();
 bool driverAllowed();  // true when joystick control is allowed (VEXNET off, or an enabled DRIVER period)
 } // namespace fieldctl

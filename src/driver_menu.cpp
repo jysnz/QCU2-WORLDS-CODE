@@ -16,6 +16,7 @@
 #include "pid_tuner.hpp"
 #include "laptop_plan.hpp"
 #include "path_planner.hpp"
+#include "run_log.hpp"
 #include "pros/misc.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
@@ -31,7 +32,7 @@
 #include <string>
 #include <vector>
 
-bool driverMenuActive = false;
+std::atomic<bool> driverMenuActive{false};
 
 // -- Laptop link (tools/remote_touch.py) -------------------------------------------------------
 // Rides on the USB cable `pros terminal` uses.
@@ -45,6 +46,7 @@ bool driverMenuActive = false;
 //                     LEAVE         same as holding the top-right corner: leave the open tool
 //                     RATE ms       how often to send RUI lines (default 150; slower over radio)
 //                     LT ...        passed on to the lift / intake tuner (tools/lift_tuner.py)
+//                     OC ...        tracking wheel calibration commands from Remote Touch
 // This is the ONLY task that reads the USB input (two readers would steal each other's lines),
 // so the lift tuner's "LT" lines arrive through here too. It stands down while VEXNET field
 // control is on, because field control reads the same input then.
@@ -167,6 +169,10 @@ static void linkReader(void *) {
             linkMtx.give();
         } else if (strncmp(line, "LT ", 3) == 0) {
             liftTuningHandleLine(line);
+        } else if (strncmp(line, "LOG NEED ", 9) == 0) {
+            runlog::resend(line + 9); // the laptop wants lines of the run recording (again)
+        } else if (strncmp(line, "OC ", 3) == 0) {
+            trackingCalibrationHandleLine(line + 3);
         } else {
             laptopPlanHandleLine(line); // PLAN / POSE / DRIVE / ROBOT HOME from the laptop's map planner
         }
@@ -179,6 +185,7 @@ static void linkWriter(void *) {
         std::string s = linkState;
         int ms = linkIntervalMs;
         linkMtx.give();
+        if (runlog::sending()) ms = std::max(ms, 500); // a recording is going out: leave it most of the link
         if (!fieldctl::vexnet()) {
             printf("%s\n", s.c_str());
             liftTuningSendTelemetry(); // only prints while the lift tuner window is open
