@@ -130,6 +130,13 @@ void runStep(const Step &s) {
                               s.theta, [] { return cancelRun.load() || workerExit.load(); });
             break;
         }
+        if (s.dirIdx == 2) { // hold the path (moveToPointHard): lead = decelSpeed, drift = decelRange
+            moveToPointHard(s.x, s.y, s.timeoutMs,
+                            {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
+                             .earlyExitRange = s.earlyExit},
+                            false, s.drift, s.lead);
+            break;
+        }
         chassis.moveToPoint(s.x, s.y, s.timeoutMs,
                             {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
                              .earlyExitRange = s.earlyExit}, false);

@@ -4834,7 +4834,7 @@ class PlannerWindow(tk.Toplevel):
                      "backOffIn": "back off after (in)", "smoothMotion": "smooth motion",
                      "cycles": "cycles (loop)", "homeAsync": "home lift async (to matchload)",
                      "backupIn": "back away (min in)",
-                     "stopIfNoPin": "stop if no pin"}.get(name, name)
+                     "stopIfNoPin": "stop if no pin", "holdPath": "hold path"}.get(name, name)
             if b["kind"] == "goToMatchload":
                 label = {"x": "matchload x", "y": "matchload y", "level": "scoring position",
                          "forwards": "approach", "goalX": "goal x", "goalY": "goal y",

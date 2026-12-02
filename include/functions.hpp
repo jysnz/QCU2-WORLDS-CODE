@@ -27,8 +27,22 @@ bool swingToHeading(float theta, lemlib::DriveSide lockedSide, int timeoutMs,
 bool swingToPoint(float x, float y, lemlib::DriveSide lockedSide, int timeoutMs,
                   lemlib::SwingToPointParams params = {}, bool (*cancelled)() = nullptr);
 
+// A moveToPoint that holds the straight line from where it starts to (x, y), and fights to stay on it.
+// LemLib's moveToPoint chases the point (knocked aside, it heads for the point from wherever it is, and in
+// its last 7.5 in it stops steering); this keeps steering back onto the line all the way in. When something
+// hits it -- holds it up, pushes it off the line, jolts it -- it fights: stiffer steering, an integral that
+// pushes back against a steady shove, and power that climbs to full while it is held up (for up to 1.5 s
+// without progress). If it reaches the point more than 1 in off the line it backs up along it and drives in
+// again. The motors HOLD while it drives, so a stopped robot resists being pushed.
+// Same parameters and async / chassis.isInMotion() / chassis.cancelMotion() behaviour as chassis.moveToPoint
+// (minSpeed + earlyExitRange chain into the next motion). decelRange > 0: no faster than decelSpeed for the
+// last decelRange inches. The run log says when it was hit and how far off the line it ended.
+void moveToPointHard(float x, float y, int timeoutMs, lemlib::MoveToPointParams params = {}, bool async = true,
+                     float decelRange = 0, float decelSpeed = 127);
+
 // A moveToPoint that does not stop until it is at (x, y) (within 1.5 in, or the earlyExitRange of a chained
-// one). Go to matchload and Shoot at goal drive with it. When the robot makes no progress for 0.4 s it has
+// one). Go to matchload and Shoot at goal drive with it. Each leg is a moveToPointHard (holds the line, fights
+// what hits it). When it is held up for good (1.5 s without progress) it has
 // stalled: it backs off 4 in, faces the point and goes again; from the second stall it goes round, via a
 // point 8 in to one side (then the other). It gives up after 4 stalls or 3x timeoutMs (at least
 // timeoutMs + 3 s), or when `cancelled` says so, and returns false.

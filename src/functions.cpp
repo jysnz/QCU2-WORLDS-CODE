@@ -149,6 +149,286 @@ bool swingToPoint(float x, float y, lemlib::DriveSide lockedSide, int timeoutMs,
       "swing to point");
 }
 
+namespace {
+// ── hard drive: a moveToPoint that holds the straight line and fights to stay on it ──
+// LemLib's moveToPoint chases the point: knocked aside, it heads for the point from wherever it is (a new
+// line), and in its last 7.5 in it stops steering. This holds the LINE from where the move began to the point.
+// Every 10 ms it steers at a spot HARD_LOOK_IN further along the line (so a robot pushed sideways is pulled
+// back onto it), and its speed is a PD on the distance left along the line.
+// When something hits it -- it is held up (moving far slower than it is driven), pushed off the line, or
+// jolted (the IMU) -- it FIGHTS: it steers back at a spot only HARD_FIGHT_LOOK_IN ahead with stiffer gains,
+// an integral on being off the line pushes back against a steady shove, and while it is held up its power
+// climbs to full. It gives up after HARD_GIVE_UP_MS without progress (a wall does not move). A stopping move
+// that comes to its point more than HARD_REDO_OFF_IN off the line (shoved near the end: a tank drive cannot
+// step sideways) backs up along the line and drives in again.
+// tools/planner_core.py (sim_move_to_point_hard) simulates exactly this: keep the two in step.
+constexpr float HARD_LOOK_IN = 10;         // steers at a point this far along the line ahead of it
+constexpr float HARD_FIGHT_LOOK_IN = 3;    // ... this far while fighting (back onto the line sooner)
+constexpr float HARD_KP = 30;              // power per inch still to go
+constexpr float HARD_LAG_S = 0.10f;        // the drive lags: it plans from where it will be by then (the D term)
+constexpr float HARD_MIN = 14;             // power that keeps it moving at the end
+constexpr float HARD_SLEW = 20;            // power it may add per 10 ms (LemLib's lateral slew)
+constexpr float HARD_TURN_KP = 3;          // turn power per degree off
+constexpr float HARD_TURN_KD = 14;         // ... per degree of change in 10 ms
+constexpr float HARD_TURN_MAX = 90;
+constexpr float HARD_TURN_FIRST_DEG = 60;  // further off than this it turns on the spot before driving on
+constexpr float HARD_DONE_IN = 0.3f;       // a stopping move brakes once it will come to rest this close
+constexpr float HARD_ARRIVED_IN = 0.75f;   // ... and drives again if it comes to rest further off than this
+constexpr float HARD_DONE_SPEED = 4;       // done braking below this speed (in/s) when it will stop close enough,
+constexpr float HARD_COAST_S = 0.12f;      // ... reckoning it rolls on this long at that speed
+constexpr float HARD_PUSHED_IN = 1.0f;     // this far off the line = pushed
+constexpr float HARD_BLOCKED = 0.4f;       // moving at under this share of the speed it is driven at ...
+constexpr uint32_t HARD_BLOCKED_MS = 120;  // ... for this long = held up
+constexpr float HARD_EXPECT_TAU_S = 0.15f; // how fast the expected speed follows the power
+constexpr float HARD_JOLT_G = 1.5f;        // the IMU feeling this much (flat, in g) = hit; a hard start or stop stays under
+constexpr uint32_t HARD_FIGHT_MS = 600;    // it keeps fighting this long after the last sign of a hit
+constexpr float HARD_FIGHT_TURN = 2.0f;    // steering gains are this much stiffer while fighting
+constexpr float HARD_KI_LINE = 3.0f;       // degrees of extra steer per inch-second off the line, while fighting
+constexpr float HARD_KI_LINE_MAX = 25;     // ... at most
+constexpr float HARD_PUSH_RATE = 400;      // power per second added while held up
+constexpr uint32_t HARD_GIVE_UP_MS = 1500; // this long without 0.5 in (or 3 deg) of progress: blocked for good
+constexpr uint32_t HARD_CONTACT_MS = 250;  // a contact drive held up this long within contactIn has arrived
+constexpr float HARD_REDO_OFF_IN = 1.0f;   // it came to its point further off the line than this: ...
+constexpr float HARD_REDO_BACK_IN = 8;     // ... back up this far along the line (at least 4x the miss), go again
+constexpr int HARD_REDOS = 2;              // ... at most this many times
+// full speed in in/s: 450 rpm on 3.25 in wheels (src/main.cpp DRIVE_RPM); the motors are green (200 rpm)
+constexpr float HARD_VMAX = 450.0f / 60.0f * 3.14159265f * 3.25f;
+constexpr float HARD_MOTOR_RPM = 200;
+
+// LemLib's motion queue (requestMotionStart / endMotion / motionRunning are protected). Holding it makes
+// the hard drive a LemLib motion: chassis.isInMotion() is true while it runs, a moveToPoint started after
+// it waits its turn, and chassis.cancelMotion() stops it.
+struct MotionGate : lemlib::Chassis {
+  static void start() { (chassis.*&MotionGate::requestMotionStart)(); }
+  static void end() { (chassis.*&MotionGate::endMotion)(); }
+  static bool running() { return chassis.*&MotionGate::motionRunning; }
+  static void travelled(float in) { chassis.*&MotionGate::distTraveled = in; }
+};
+
+enum class Hard { Arrived, Contact, Exited, Stalled, Out };
+
+struct HardLeg {
+  float x, y;                 // the point
+  float fromX, fromY;         // where the line starts
+  bool forwards;
+  float maxSpeed, minSpeed, earlyExit, contactIn, decelRange, decelSpeed;
+};
+
+// The line's direction (from `from` to the point; along the heading when the move is too short to have one).
+void hardLineDir(const HardLeg &l, const lemlib::Pose &p, float &ux, float &uy) {
+  const float len = std::hypot(l.x - l.fromX, l.y - l.fromY);
+  if (len > 0.5f) {
+    ux = (l.x - l.fromX) / len, uy = (l.y - l.fromY) / len;
+  } else {
+    const float h = (p.theta + (l.forwards ? 0.0f : 180.0f)) / 57.2957795f;
+    ux = std::sin(h), uy = std::cos(h);
+  }
+}
+
+// One drive along a line. `endBy` is the millis() it must be done by. Gated: stops when the motion is cancelled.
+Hard hardLeg(const HardLeg &l, uint32_t endBy, bool (*cancelled)(), float &travelled) {
+  constexpr float deg = 57.2957795f;
+  const float sgn = l.forwards ? 1.0f : -1.0f;
+  const float top = std::clamp(std::fabs(l.maxSpeed), 1.0f, 127.0f);
+  const float minS = std::clamp(std::fabs(l.minSpeed), 0.0f, top);
+  const float exitR = std::fabs(l.earlyExit);
+  const bool chained = minS > 0 && exitR > 0;
+  lemlib::Pose p = chassis.getPose();
+  float ux, uy;
+  hardLineDir(l, p, ux, uy);
+
+  // rolling in from a chained move: start from the speed it already has
+  const float vFwd = float(chassisLeft.get_actual_velocity() + chassisRight.get_actual_velocity()) / 2 /
+                     HARD_MOTOR_RPM * HARD_VMAX;
+  const float th0 = p.theta / deg;
+  float v = vFwd * (std::sin(th0) * ux + std::cos(th0) * uy); // along the line, toward the point (in/s)
+  if (!std::isfinite(v)) v = 0;
+  float outPrev = std::isfinite(vFwd) ? std::clamp(sgn * vFwd / HARD_VMAX * 127, 0.0f, 127.0f) : 0.0f;
+  float vExp = v, prevHerr = 0, lineI = 0, push = 0;
+  bool havePrev = false, brakedLast = false;
+  uint32_t blockedMs = 0, fightUntil = 0, progAt = pros::millis(), prevAt = progAt;
+  bool fightingEver = false;
+  float progAlong = NAN, progTh = p.theta, px = p.x, py = p.y;
+
+  for (bool first = true;; first = false) {
+    if (!first) pros::delay(10);
+    const uint32_t now = pros::millis();
+    p = chassis.getPose();
+    if ((cancelled && cancelled()) || !MotionGate::running()) return Hard::Out;
+    if (int32_t(endBy - now) <= 0) return Hard::Out;
+    const float dt = std::max<uint32_t>(1, now - prevAt) / 1000.0f;
+    prevAt = now;
+    if (!first) {
+      const float step = (p.x - px) * ux + (p.y - py) * uy;
+      travelled += std::fabs(step);
+      MotionGate::travelled(travelled);
+      v = 0.5f * v + 0.5f * step / dt;
+    }
+    px = p.x, py = p.y;
+    const float along = (l.x - p.x) * ux + (l.y - p.y) * uy; // still to go along the line
+    const float off = (p.x - l.x) * uy - (p.y - l.y) * ux;   // + = right of the line
+    const float goAhead = along - v * HARD_LAG_S;
+    if (std::isnan(progAlong)) progAlong = along;
+    if (chained && along <= exitR) return Hard::Exited;
+
+    // held up: driven at a speed it is not making
+    if (std::fabs(vExp) > 8 && v * std::copysign(1.0f, vExp) < HARD_BLOCKED * std::fabs(vExp))
+      blockedMs += 10;
+    else
+      blockedMs = 0;
+    const bool blocked = blockedMs >= HARD_BLOCKED_MS;
+    if (l.contactIn > 0 && along <= l.contactIn && blockedMs >= HARD_CONTACT_MS) {
+      runlog::event("hard drive pressed on at %.1f in short of (%.1f, %.1f)", along, l.x, l.y);
+      return Hard::Contact;
+    }
+    // jolted: something hit it (the IMU reads in g; driving itself stays well under this)
+    const pros::imu_accel_s_t a = imu.get_accel();
+    const float jolt = (std::isfinite(a.x) && std::isfinite(a.y)) ? std::hypot(float(a.x), float(a.y)) : 0.0f;
+    const bool hit = jolt > HARD_JOLT_G && !brakedLast;
+    if (blocked || std::fabs(off) > HARD_PUSHED_IN || hit) {
+      if (int32_t(now - fightUntil) > 0)
+        runlog::event("hard drive hit at (%.1f, %.1f), %.1f in out: %s -- fighting", p.x, p.y, along,
+                      blocked ? "held up" : hit ? "jolted" : "pushed off the line");
+      fightUntil = now + HARD_FIGHT_MS;
+      fightingEver = true;
+    }
+    const bool fighting = int32_t(fightUntil - now) >= 0 && fightingEver;
+    if (along < progAlong - 0.5f || std::fabs(wrap180(p.theta - progTh)) > 3) {
+      progAlong = along, progTh = p.theta, progAt = now;
+    } else if (now - progAt >= HARD_GIVE_UP_MS) {
+      runlog::event("hard drive blocked %.1f in short of (%.1f, %.1f): gave up fighting", along, l.x, l.y);
+      return Hard::Stalled;
+    }
+
+    if (!chained && goAhead <= HARD_DONE_IN && along > -HARD_ARRIVED_IN) {
+      // brake; done once it is still and will stop close enough (else the next loops drive it in)
+      if (std::fabs(v) < HARD_DONE_SPEED && std::fabs(along - v * HARD_COAST_S) <= HARD_ARRIVED_IN) return Hard::Arrived;
+      vExp = 0, blockedMs = 0, havePrev = false, outPrev = 0;
+      chassisLeft.brake();
+      chassisRight.brake();
+      brakedLast = true;
+      continue;
+    }
+    brakedLast = false;
+
+    // steering: at a spot further along the line (pulls it back onto the line)
+    const float look = fighting ? HARD_FIGHT_LOOK_IN : HARD_LOOK_IN;
+    const float cx = l.x + ux * (look - along), cy = l.y + uy * (look - along);
+    if (fighting) {
+      const float lim = HARD_KI_LINE_MAX / HARD_KI_LINE;
+      lineI = std::clamp(lineI + off * dt, -lim, lim);
+    } else {
+      lineI *= 0.98f;
+    }
+    const float aim = std::atan2(cx - p.x, cy - p.y) * deg + (l.forwards ? 0.0f : 180.0f) - HARD_KI_LINE * lineI;
+    const float herr = wrap180(aim - p.theta);
+    const float gain = fighting ? HARD_FIGHT_TURN : 1.0f;
+    const float dErr = havePrev ? herr - prevHerr : 0.0f;
+    prevHerr = herr, havePrev = true;
+    const float turnMax = fighting ? 127.0f : HARD_TURN_MAX;
+    const float turn = std::clamp(gain * (HARD_TURN_KP * herr + HARD_TURN_KD * dErr), -turnMax, turnMax);
+
+    // speed: a PD on what is left along the line
+    float cap = top;
+    if (l.decelRange > 0 && along < l.decelRange) cap = std::min(cap, std::fabs(l.decelSpeed));
+    float want = HARD_KP * goAhead + std::copysign(HARD_MIN, goAhead);
+    if (chained) want = std::max(want, minS);
+    want = std::clamp(want, -cap, cap);
+    if (std::fabs(want) > std::fabs(outPrev) + HARD_SLEW) want = std::copysign(std::fabs(outPrev) + HARD_SLEW, want);
+    outPrev = want;
+    if (blocked && fighting) push = std::min(127.0f, push + HARD_PUSH_RATE * dt);
+    else push *= 0.9f;
+    float drive = want + std::copysign(push, want);
+    drive = std::fabs(herr) < HARD_TURN_FIRST_DEG ? drive * std::max(0.0f, std::cos(herr / deg)) : 0.0f;
+    float throttle = sgn * std::clamp(drive, -127.0f, 127.0f);
+    if (std::fabs(throttle) + std::fabs(turn) > 127) // the steering comes first
+      throttle = std::copysign(std::max(0.0f, 127 - std::fabs(turn)), throttle);
+    vExp += (sgn * throttle / 127 * HARD_VMAX - vExp) * dt / HARD_EXPECT_TAU_S;
+    chassisLeft.move(int(std::lround(throttle + turn)));
+    chassisRight.move(int(std::lround(throttle - turn)));
+  }
+}
+
+// The whole hard drive (the caller holds the motion gate): the leg, and the redos when it came in off the line.
+Hard hardDrive(float x, float y, int timeoutMs, const lemlib::MoveToPointParams &params, float contactIn,
+               bool (*cancelled)(), float decelRange, float decelSpeed) {
+  const uint32_t began = pros::millis();
+  const uint32_t endBy = began + uint32_t(std::max(0, timeoutMs));
+  const lemlib::Pose s = chassis.getPose();
+  const HardLeg leg{x, y, s.x, s.y, params.forwards, params.maxSpeed, params.minSpeed, params.earlyExitRange,
+                    contactIn, decelRange, decelSpeed};
+  const bool chained = std::fabs(params.minSpeed) > 0 && std::fabs(params.earlyExitRange) > 0;
+  const auto leftMode = chassisLeft.get_brake_mode(0), rightMode = chassisRight.get_brake_mode(0);
+  chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD); // stopped, it resists being pushed
+  chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  float travelled = 0;
+  Hard r = hardLeg(leg, endBy, cancelled, travelled);
+  for (int redo = 0; redo < HARD_REDOS && !chained && (r == Hard::Arrived || r == Hard::Contact); redo++) {
+    const lemlib::Pose p = chassis.getPose();
+    float ux, uy;
+    hardLineDir(leg, p, ux, uy);
+    const float off = (p.x - x) * uy - (p.y - y) * ux;
+    if (std::fabs(off) <= HARD_REDO_OFF_IN) break;
+    // came to its point off the line: back up along the line, then drive in again
+    const float along = (x - p.x) * ux + (y - p.y) * uy, back = std::max(HARD_REDO_BACK_IN, 4 * std::fabs(off));
+    runlog::event("hard drive came in %.1f in off the line: backing up %.0f in to go again", off, back);
+    const HardLeg out{x - ux * (along + back), y - uy * (along + back), p.x, p.y, !params.forwards,
+                      std::min(std::fabs(params.maxSpeed), 80.0f), 0, 0, 0, 0, 0};
+    if (hardLeg(out, endBy, cancelled, travelled) == Hard::Out) { r = Hard::Out; break; }
+    r = hardLeg(leg, endBy, cancelled, travelled);
+  }
+  chassisLeft.set_brake_mode_all(leftMode);
+  chassisRight.set_brake_mode_all(rightMode);
+  if (chained) {
+    chassisLeft.move(0); // like LemLib: the next motion takes over the speed
+    chassisRight.move(0);
+  } else {
+    chassisLeft.brake(); // a moment in HOLD so it does not roll off its point
+    chassisRight.brake();
+    chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+    chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+    pros::delay(40);
+    chassisLeft.set_brake_mode_all(leftMode);
+    chassisRight.set_brake_mode_all(rightMode);
+    chassisLeft.move(0);
+    chassisRight.move(0);
+  }
+  const lemlib::Pose e = chassis.getPose();
+  float ux, uy;
+  hardLineDir(leg, e, ux, uy);
+  static const char *const names[] = {"arrived", "pressed on", "handed over", "blocked", "stopped"};
+  runlog::event("hard drive %s: %.1f in to go, %.1f in off the line, %d ms", names[int(r)],
+                (x - e.x) * ux + (y - e.y) * uy, (e.x - x) * uy - (e.y - y) * ux, int(pros::millis() - began));
+  return r;
+}
+
+// hardDrive as a LemLib motion (it waits for one already running, and chassis.cancelMotion() stops it).
+Hard gatedHardDrive(float x, float y, int timeoutMs, const lemlib::MoveToPointParams &params, float contactIn,
+                    bool (*cancelled)(), float decelRange = 0, float decelSpeed = 127) {
+  MotionGate::start();
+  if (!MotionGate::running()) return Hard::Out; // every motion was cancelled
+  const Hard r = hardDrive(x, y, timeoutMs, params, contactIn, cancelled, decelRange, decelSpeed);
+  MotionGate::travelled(-1);
+  MotionGate::end();
+  return r;
+}
+} // namespace
+
+void moveToPointHard(float x, float y, int timeoutMs, lemlib::MoveToPointParams params, bool async,
+                     float decelRange, float decelSpeed) {
+  MotionGate::start();
+  if (!MotionGate::running()) return; // every motion was cancelled
+  if (async) {                        // run it on its own task, as LemLib does
+    pros::Task task([=] { moveToPointHard(x, y, timeoutMs, params, false, decelRange, decelSpeed); });
+    MotionGate::end();
+    pros::delay(10);
+    return;
+  }
+  hardDrive(x, y, timeoutMs, params, 0, nullptr, decelRange, decelSpeed);
+  MotionGate::travelled(-1);
+  MotionGate::end();
+}
+
 // goToPin, with the claw sensor (VL53L0X) driving the last few inches:
 //   1. turn to face the pin (odometry), then drive at it (odometry), watching the sensor.
 //   2. LOCK ON: once the sensor sees something LOCK_MM or closer that is where odometry says the pin is
@@ -552,7 +832,7 @@ bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParam
     return std::hypot(x - p.x, y - p.y);
   };
 
-  enum { FINISHED, STALLED, OUT };
+  enum { FINISHED, STALLED, OUT, PRESSED };
   // Waits out the motion just started. Stops it when it makes no progress for STALL_MS.
   auto watch = [&]() -> int {
     auto ref = chassis.getPose();
@@ -587,8 +867,14 @@ bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParam
     }
     lemlib::MoveToPointParams mp = params;
     if (!last) mp.minSpeed = 0, mp.earlyExitRange = 0; // a detour point is reached, not rolled through
-    chassis.moveToPoint(tx, ty, remaining(), mp, true);
-    return watch();
+    // the hard drive: holds the line to the point and fights whatever pushes it off (gives up when held
+    // up for good, and this then backs off / goes round)
+    switch (gatedHardDrive(tx, ty, remaining(), mp, last ? contactIn : 0.0f, cancelled)) {
+    case Hard::Out: return stopped() || remaining() == 0 ? OUT : STALLED;
+    case Hard::Stalled: return STALLED;
+    case Hard::Contact: return PRESSED;
+    default: return FINISHED;
+    }
   };
 
   int tries = 0;
@@ -610,7 +896,7 @@ bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParam
     }
     const int r = leg(x, y, true);
     if (r == OUT) return false;
-    if (distLeft() <= tol) return true;
+    if (r == PRESSED || distLeft() <= tol) return true; // pressed on the matchload / goal: there
     if (r == STALLED) {
       // a leg that is meant to press on something (the matchload, into a goal) ends where it stops
       if (contactIn > 0 && distLeft() <= contactIn) return true;

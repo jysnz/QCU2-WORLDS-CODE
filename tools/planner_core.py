@@ -850,6 +850,7 @@ PARAM_SPEC = {
     "avoidPins": (False, "bool"),                 # goToMatchload: route round the pins on the field
     "backOffIn": (8.0, "num"),                    # goToMatchload: backed off the goal before the next move
     "smoothMotion": (True, "bool"),
+    "holdPath": (True, "bool"),                   # moveToPoint: moveToPointHard (holds the line, fights hits)
     "contactIn": (0.0, "num"),                    # a strict drive (see strict_drives): stall this near = there               # goToMatchload / shootAtGoal: flow where it costs no aim
     "goalSpeed": (127, "num"),                    # goToMatchload: top speed from the pickup to the shot
     "cycles": (1, "int"),                         # goToMatchload: fetch and score this many times
@@ -881,8 +882,10 @@ KIND_PARAMS = {
                      "minSpeed", "earlyExitRange"],
     # decelRange > 0: slow to decelSpeed over the last decelRange inches. decelSteps 1 = one
     # step down (moveToPointDecel); 2+ = a ramp of that many stages (moveToPointSmooth)
+    # holdPath (on): the brain drives it with moveToPointHard -- the straight line to the point, steered
+    # back onto when knocked off, fighting whatever holds it up. Off: lemlib's chassis.moveToPoint
     "moveToPoint": ["x", "y", "timeout", "forwards", "maxSpeed", "minSpeed", "earlyExitRange",
-                    "decelRange", "decelSpeed", "decelSteps"],
+                    "decelRange", "decelSpeed", "decelSteps", "holdPath"],
     "moveToPose": ["x", "y", "theta", "timeout", "forwards", "horizontalDrift", "lead",
                    "maxSpeed", "minSpeed", "earlyExitRange"],
     "wait": ["ms"],
@@ -934,6 +937,8 @@ def bool_label(name, value):
         return "on" if value else "off"
     if name == "useSensor":
         return "use the claw sensor" if value else "no sensor"
+    if name == "holdPath":
+        return "hold the path: fight anything that pushes it off" if value else "lemlib moveToPoint"
     if name == "wallPin":
         return "wall pin: face it, straight through" if value else "no wall"
     # the pin options are ticked = on; their text stays put so a box reads the same either way
@@ -1083,6 +1088,11 @@ def block_code(b):
         if b.get("strict"):     # Go to matchload / Shoot at goal: keeps going until it is there
             return (f"moveToPointStrict({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, "
                     f"{float(b.get('contactIn', 0.0)):.1f});")
+        if holds_path(b):       # holds the line and fights what pushes it off (one-stage slow-down)
+            if b.get("decelRange", 0) > 0:
+                return (f"moveToPointHard({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, true, "
+                        f"{b['decelRange']:.2f}, {b['decelSpeed']:.0f});")
+            return f"moveToPointHard({b['x']:.2f}, {b['y']:.2f}, {t}, {o});"
         if b.get("decelRange", 0) > 0 and b.get("decelSteps", 1) >= 2:
             return (f"moveToPointSmooth({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, "
                     f"{b['decelRange']:.2f}, {b['decelSpeed']:.0f}, true, "
@@ -1244,10 +1254,12 @@ def block_to_plan_add(b):
                 .format(k, b["x"], b["y"], float(b.get("contactIn", 0.0)), t,
                         1 if b.get("forwards", True) else 0, b.get("maxSpeed", 127),
                         b.get("minSpeed", 0), b.get("earlyExitRange", 0.0)))
+    # ...and dir 2 = hold the path (moveToPointHard; lead / drift carry its one-stage slow-down)
+    dir_field = 2 if holds_path(b) else DIRECTIONS.index(b.get("direction", "AUTO"))
     return ("PLAN ADD {} {:.2f} {:.2f} {:.2f} {} {} {} {} {:.1f} {:.1f} {:.2f} {:.2f} {:.2f}"
             .format(k, b.get("x", 0.0), b.get("y", 0.0), b.get("theta", 0.0), t,
                     1 if b.get("forwards", True) else 0,
-                    DIRECTIONS.index(b.get("direction", "AUTO")),
+                    dir_field,
                     side_field,
                     b.get("maxSpeed", 127), b.get("minSpeed", 0), b.get("earlyExitRange", 0.0),
                     lead, drift))
@@ -1575,6 +1587,7 @@ _CALL_ARGS = {
     "moveToPointDecel": ["x", "y", "timeout", "decelRange", "decelSpeed"],
     "moveToPointSmooth": ["x", "y", "timeout", "decelRange", "decelSpeed", "_async", "decelSteps"],
     "moveToPointStrict": ["x", "y", "timeout", "contactIn"],
+    "moveToPointHard": ["x", "y", "timeout", "_async", "decelRange", "decelSpeed"],
     "moveToPose": ["x", "y", "theta", "timeout"],
 }
 
@@ -1672,7 +1685,8 @@ def parse_auto_line(line):
         return new_block("goToPin", **vals)
     if fn not in _CALL_ARGS:
         return None
-    kind ="moveToPoint" if fn in ("moveToPointDecel", "moveToPointSmooth", "moveToPointStrict") else fn
+    kind = "moveToPoint" if fn in ("moveToPointDecel", "moveToPointSmooth", "moveToPointStrict",
+                                   "moveToPointHard") else fn
     vals = {}
     for name, text in zip(_CALL_ARGS[fn], pos):
         if not name.startswith("_"):
@@ -1691,6 +1705,8 @@ def parse_auto_line(line):
     block = new_block(kind, **{k: v for k, v in vals.items() if k in KIND_PARAMS[kind]})
     if fn == "moveToPointStrict":
         block.update(strict=True, contactIn=float(vals.get("contactIn", 0.0)))
+    if kind == "moveToPoint":   # chassis.moveToPoint / Decel / Smooth are lemlib's: they do not hold the path
+        block["holdPath"] = fn in ("moveToPointHard", "moveToPointStrict")
     return block
 
 
@@ -2059,6 +2075,219 @@ def sim_move_to_pose(robot, b, trace, log=None):
     return t
 
 
+# ── hard drive: src/functions.cpp hardDrive / moveToPointHard. Keep the two in step. ──
+# Holds the straight LINE from where the move starts to its point (LemLib's moveToPoint chases the
+# point: knocked aside it heads for it from wherever it is, and in the last 7.5 in it stops steering).
+# It steers at a spot HARD_LOOK_IN further along the line, and its speed is a PD on the distance
+# left along it. Hit -- held up, pushed off the line or jolted -- it fights: stiffer steering, an
+# integral on being off the line, and power that climbs while it is held up. In the simulator
+# nothing hits it, so the fighting only shows when a test pushes the robot.
+HARD_LOOK_IN = 10.0          # steers at a point this far along the line ahead of it
+HARD_FIGHT_LOOK_IN = 3.0     # ... this far while fighting (back onto the line sooner)
+HARD_KP = 30.0               # power per inch still to go
+HARD_LAG_S = 0.10            # the drive lags: it plans from where it will be by then (the D term)
+HARD_MIN = 14.0              # power that keeps it moving at the end
+HARD_SLEW = 20.0             # power it may add per 10 ms (LemLib lateral slew)
+HARD_TURN_KP = 3.0           # turn power per degree off
+HARD_TURN_KD = 14.0          # ... per degree of change in 10 ms
+HARD_TURN_MAX = 90.0
+HARD_TURN_FIRST_DEG = 60.0   # further off than this it turns on the spot before driving on
+HARD_DONE_IN = 0.3           # a stopping move brakes once it will come to rest this close
+HARD_ARRIVED_IN = 0.75       # ... and drives again if it comes to rest further off than this
+HARD_DONE_SPEED = 4.0        # done braking below this speed (in/s) when it will stop close enough ...
+HARD_COAST_S = 0.12          # ... reckoning it rolls on this long at that speed
+HARD_PUSHED_IN = 1.0         # this far off the line = pushed
+HARD_BLOCKED = 0.4           # moving at under this share of the speed it is driven at ...
+HARD_BLOCKED_MS = 120        # ... for this long = held up
+HARD_EXPECT_TAU_S = 0.15     # how fast the expected speed follows the power (a little slower than the drive)
+HARD_FIGHT_MS = 600          # it keeps fighting this long after the last sign of a hit
+HARD_FIGHT_TURN = 2.0        # steering gains are this much stiffer while fighting
+HARD_KI_LINE = 3.0           # degrees of extra steer per inch-second off the line, while fighting
+HARD_KI_LINE_MAX = 25.0      # ... at most
+HARD_PUSH_RATE = 400.0       # power per second added while held up
+HARD_GIVE_UP_MS = 1500       # this long without 0.5 in (or 3 deg) of progress: blocked for good
+HARD_CONTACT_MS = 250        # a contact drive held up this long within contactIn has arrived
+HARD_REDO_OFF_IN = 1.0       # it came to its point further off the line than this: ...
+HARD_REDO_BACK_IN = 8.0      # ... back up this far along the line (at least 4x the miss) and go in again
+HARD_REDOS = 2               # ... at most this many times
+
+
+def sim_move_to_point_hard(robot, b, trace, log=None, events=None):
+    """src/functions.cpp hardDrive. Returns the ms it took. With a list as `events`, what it
+    did is appended: ("fight", ms, why), ("stalled", ms), ("contact", ms), ("arrived", ms),
+    ("redo", ms, inches off the line)."""
+    start = robot.pose()[:2]
+    timeout = b["timeout"]
+    t, outcome = _hard_leg(robot, b, start, timeout, trace, log, events, 0)
+    chained = abs(b.get("minSpeed", 0)) > 0 and abs(b.get("earlyExitRange", 0.0)) > 0
+    for _ in range(HARD_REDOS):
+        if chained or outcome not in ("arrived", "contact") or t >= timeout:
+            break
+        off = _line_off(robot, start, b)
+        if abs(off) <= HARD_REDO_OFF_IN:
+            break
+        # it came to its point off the line (shoved near the end): a tank drive cannot step
+        # sideways, so it backs up along the line and drives in again
+        if events is not None:
+            events.append(("redo", t, round(off, 2)))
+        tx, ty = b["x"], b["y"]
+        ux, uy = _line_dir(start, b, robot)
+        back = max(HARD_REDO_BACK_IN, 4 * abs(off))
+        along = (tx - robot.x) * ux + (ty - robot.y) * uy
+        bx, by = tx - ux * (along + back), ty - uy * (along + back)    # on the line, behind it
+        leg = dict(b, x=bx, y=by, forwards=not b.get("forwards", True), minSpeed=0, earlyExitRange=0,
+                   contactIn=0.0, decelRange=0.0, maxSpeed=min(abs(b.get("maxSpeed", 127)), 80))
+        dt, _ = _hard_leg(robot, leg, robot.pose()[:2], timeout - t, trace, log, events, t)
+        t += dt
+        dt, outcome = _hard_leg(robot, b, start, timeout - t, trace, log, events, t)
+        t += dt
+    return t
+
+
+def _line_dir(start, b, robot):
+    tx, ty = b["x"], b["y"]
+    length = math.hypot(tx - start[0], ty - start[1])
+    if length > 0.5:
+        return (tx - start[0]) / length, (ty - start[1]) / length
+    h = math.radians(robot.th + (0 if b.get("forwards", True) else 180))
+    return math.sin(h), math.cos(h)
+
+
+def _line_off(robot, start, b):
+    ux, uy = _line_dir(start, b, robot)
+    return (robot.x - b["x"]) * uy - (robot.y - b["y"]) * ux
+
+
+def _hard_leg(robot, b, start, timeout, trace, log, events, t0):
+    """One drive along the line from `start` to b's point: (ms, outcome) with outcome
+    "arrived", "contact", "exited" (chained), "stalled" or "timeout"."""
+    fwd = b.get("forwards", True)
+    sgn = 1.0 if fwd else -1.0
+    tx, ty = b["x"], b["y"]
+    top = max(1.0, min(127.0, abs(b.get("maxSpeed", 127))))
+    minS = max(0.0, min(top, abs(b.get("minSpeed", 0))))
+    exitR = abs(b.get("earlyExitRange", 0.0))
+    chained = minS > 0 and exitR > 0
+    decelR, decelS = b.get("decelRange", 0.0), b.get("decelSpeed", 127)
+    contact = b.get("contactIn", 0.0)
+    x0, y0, th0 = robot.pose()
+    ux, uy = _line_dir(start, b, robot)
+    outcome = "timeout"
+    vmax = SPEC.maxVel
+    vFwd = (robot.vl + robot.vr) / 2
+    hr = math.radians(th0)
+    v = vFwd * (math.sin(hr) * ux + math.cos(hr) * uy)          # along the line, toward the point
+    outPrev = max(0.0, min(127.0, sgn * vFwd / vmax * 127))     # rolling in from a chained move
+    vExp = v
+    prevHerr = None
+    blockedMs = 0
+    fightUntil = -1
+    lineI = push = 0.0
+    progAlong, progTh, progT = None, th0, 0
+    px, py = x0, y0
+    t = 0
+    while t < timeout:
+        x, y, th = robot.pose()
+        if t > 0:
+            v = 0.5 * v + 0.5 * ((x - px) * ux + (y - py) * uy) / LOOP_S
+        px, py = x, y
+        along = (tx - x) * ux + (ty - y) * uy                   # still to go along the line
+        off = (x - tx) * uy - (y - ty) * ux                     # + = right of the line
+        goAhead = along - v * HARD_LAG_S
+        if progAlong is None:
+            progAlong = along
+        if chained and along <= exitR:
+            outcome = "exited"
+            break
+        # held up: driven at a speed it is not making
+        if abs(vExp) > 8 and v * math.copysign(1, vExp) < HARD_BLOCKED * abs(vExp):
+            blockedMs += LOOP_S * 1000
+        else:
+            blockedMs = 0
+        blocked = blockedMs >= HARD_BLOCKED_MS
+        if contact > 0 and along <= contact and blockedMs >= HARD_CONTACT_MS:
+            if events is not None:
+                events.append(("contact", t0 + t))
+            outcome = "contact"
+            break
+        if blocked or abs(off) > HARD_PUSHED_IN:
+            if t > fightUntil and events is not None:
+                events.append(("fight", t0 + t, "held up" if blocked else "off the line %.1f" % off))
+            fightUntil = t + HARD_FIGHT_MS
+        fighting = t <= fightUntil
+        if along < progAlong - 0.5 or abs(angle_err(th, progTh)) > 3:
+            progAlong, progTh, progT = along, th, t
+        elif t - progT >= HARD_GIVE_UP_MS:
+            if events is not None:
+                events.append(("stalled", t0 + t))
+            outcome = "stalled"
+            break
+        if not chained and goAhead <= HARD_DONE_IN and along > -HARD_ARRIVED_IN:
+            # brake; done once it is still, close enough (else the next loops drive it in)
+            if abs(v) < HARD_DONE_SPEED and abs(along - v * HARD_COAST_S) <= HARD_ARRIVED_IN:
+                if events is not None:
+                    events.append(("arrived", t0 + t))
+                outcome = "arrived"
+                break
+            vExp = 0.0
+            blockedMs = 0
+            prevHerr = None
+            outPrev = 0.0
+            robot.step(0, 0)
+            if log is not None:
+                log.append((t0 + t, 0.0, 0.0, (robot.vl + robot.vr) / 2, along))
+            t += LOOP_S * 1000
+            trace.append((robot.x, robot.y))
+            continue
+        # steering: at a spot further along the line (pulls it back onto the line)
+        look = HARD_FIGHT_LOOK_IN if fighting else HARD_LOOK_IN
+        cx, cy = tx + ux * (look - along), ty + uy * (look - along)
+        if fighting:
+            lim = HARD_KI_LINE_MAX / max(HARD_KI_LINE, 1e-6)
+            lineI = max(-lim, min(lim, lineI + off * LOOP_S))
+        else:
+            lineI *= 0.98
+        aim = heading_to(x, y, cx, cy, fwd) - HARD_KI_LINE * lineI
+        herr = angle_err(aim, th)
+        gain = HARD_FIGHT_TURN if fighting else 1.0
+        dErr = 0.0 if prevHerr is None else herr - prevHerr
+        prevHerr = herr
+        turnMax = 127.0 if fighting else HARD_TURN_MAX
+        turn = max(-turnMax, min(turnMax, gain * (HARD_TURN_KP * herr + HARD_TURN_KD * dErr)))
+        # speed: a PD on what is left along the line
+        cap = top
+        if decelR > 0 and along < decelR:
+            cap = min(cap, decelS)
+        want = HARD_KP * goAhead + math.copysign(HARD_MIN, goAhead)
+        if chained:
+            want = max(want, minS)
+        want = max(-cap, min(cap, want))
+        if abs(want) > abs(outPrev) + HARD_SLEW:
+            want = math.copysign(abs(outPrev) + HARD_SLEW, want)
+        outPrev = want
+        if blocked and fighting:
+            push = min(127.0, push + HARD_PUSH_RATE * LOOP_S)
+        else:
+            push *= 0.9
+        drive = want + math.copysign(push, want)
+        drive = drive * max(0.0, math.cos(math.radians(herr))) if abs(herr) < HARD_TURN_FIRST_DEG else 0.0
+        throttle = sgn * max(-127.0, min(127.0, drive))
+        if abs(throttle) + abs(turn) > 127:     # the steering comes first
+            throttle = math.copysign(max(0.0, 127 - abs(turn)), throttle)
+        vExp += (sgn * throttle / 127 * vmax - vExp) * LOOP_S / HARD_EXPECT_TAU_S
+        robot.step(throttle + turn, throttle - turn)
+        if log is not None:     # (ms, forward power, turn power, speed in/s, error)
+            log.append((t0 + t, throttle, turn, (robot.vl + robot.vr) / 2, along))
+        t += LOOP_S * 1000
+        trace.append((robot.x, robot.y))
+    return t, outcome
+
+
+def holds_path(b):
+    """True when the robot drives this moveToPoint with the hard drive (holds the line)."""
+    return b.get("kind") == "moveToPoint" and (b.get("strict") or b.get("holdPath", True))
+
+
 # Planning a shot tries many ways in, and they begin the same: most movements it simulates have
 # been simulated before from exactly the same state. Those are looked up instead of run again.
 MOTION_CACHE_MAX = 3000
@@ -2235,8 +2464,9 @@ def simulate(blocks, start, logs=None, times=None, poses=None):
         if k == "setPose":
             robot = Robot(b["x"], b["y"], b["theta"])
         elif k == "moveToPoint":
-            dur = sim_move_to_point(robot, b, trace, log) if log is not None \
-                else _cached_motion(sim_move_to_point, robot, b, trace)
+            run = sim_move_to_point_hard if holds_path(b) else sim_move_to_point
+            dur = run(robot, b, trace, log) if log is not None \
+                else _cached_motion(run, robot, b, trace)
             shape = ("trace", trace)
         elif k == "goToPin":        # face the pin, then a moveToPoint that stops `reach` short of it
             tx, ty, reach = b["x"], b["y"], b.get("reach", 0.0)

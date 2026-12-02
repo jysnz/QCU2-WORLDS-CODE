@@ -2063,7 +2063,9 @@ class Blocks(unittest.TestCase):
         for b in route():
             self.assertTrue(pc.block_to_plan_add(b).startswith("PLAN ADD "))
             self.assertTrue(pc.block_code(b))
-        self.assertIn("chassis.moveToPoint", pc.export_code(route(), START))
+        self.assertIn("moveToPointHard(", pc.export_code(route(), START))   # holds the path by default
+        lemlib = [dict(b, holdPath=False) if b["kind"] == "moveToPoint" else b for b in route()]
+        self.assertIn("chassis.moveToPoint", pc.export_code(lemlib, START))
 
     def test_odom_reset_round_trips(self):
         b = pc.new_block("odomReset", odomLeft="NO", maxCorrection=3.5)
@@ -2332,7 +2334,84 @@ class StrictDrives(unittest.TestCase):
         b = next(b for b in self.flat() if b.get("strict") and b["contactIn"] > 0)
         code = pc.block_code(b)
         self.assertTrue(code.startswith("moveToPointStrict("), code)
-        self.assertEqual(pc.block_to_plan_add(b).split()[7], "1")       # dir slot: strict
+        self.assertEqual(pc.block_to_plan_add(b).split()[8], "1")       # dir slot: strict
         back = pc.parse_auto_line(code + "  // x")
         self.assertEqual((back["kind"], back["strict"], back["contactIn"]),
                          ("moveToPoint", True, b["contactIn"]))
+
+
+class HardDrive(unittest.TestCase):
+    """moveToPoint holds the path (moveToPointHard): the straight line to the point, fought for."""
+
+    class Shoved(pc.Robot):
+        """Pushed sideways (field x) at `speed` in/s from `t0` to `t1` ms."""
+        def __init__(self, *a, shove=(0, 0, 0.0)):
+            super().__init__(*a)
+            self.ms, self.shove = 0, shove
+
+        def step(self, left, right):
+            super().step(left, right)
+            self.ms += 10
+            if self.shove[0] <= self.ms < self.shove[1]:
+                self.x += self.shove[2] * pc.LOOP_S
+
+    def drive(self, sim, shove=(0, 0, 0.0), **kw):
+        r = self.Shoved(0.0, 0.0, 0.0, shove=shove)
+        b = pc.new_block("moveToPoint", x=0.0, y=48.0, timeout=4000, **kw)
+        trace, events = [], []
+        if sim is pc.sim_move_to_point_hard:
+            sim(r, b, trace, events=events)
+        else:
+            sim(r, b, trace)
+        return r, trace, events
+
+    def test_on_by_default_and_simulated(self):
+        b = pc.new_block("moveToPoint", x=0, y=48)
+        self.assertTrue(b["holdPath"])
+        self.assertTrue(pc.holds_path(b))
+        self.assertFalse(pc.holds_path(dict(b, holdPath=False)))
+        self.assertTrue(pc.holds_path(dict(b, holdPath=False, strict=True)), "strict legs always hold")
+
+    def test_a_clean_drive_ends_on_the_point_without_fighting(self):
+        r, _trace, events = self.drive(pc.sim_move_to_point_hard)
+        self.assertLess(math.hypot(r.x, r.y - 48), 0.5)
+        self.assertFalse([e for e in events if e[0] != "arrived"], events)
+
+    def test_shoved_sideways_it_fights_back_onto_the_line(self):
+        shove = (400, 700, 20.0)
+        r, trace, events = self.drive(pc.sim_move_to_point_hard, shove)
+        self.assertTrue(any(e[0] == "fight" for e in events), events)
+        self.assertLess(abs(r.x), 0.4, "back on the line at the end")
+        lr, ltrace, _ = self.drive(pc.sim_move_to_point, shove)
+        self.assertLess(max(abs(x) for x, _y in trace), max(abs(x) for x, _y in ltrace),
+                        "pushed less far off than lemlib's moveToPoint")
+        self.assertLess(abs(r.x), abs(lr.x))
+
+    def test_shoved_at_the_end_it_backs_up_and_goes_in_again(self):
+        r2 = self.Shoved(0.0, 0.0, 0.0, shove=(300, 600, 30.0))
+        b = pc.new_block("moveToPoint", x=0.0, y=24.0, timeout=4000)
+        events = []
+        pc.sim_move_to_point_hard(r2, b, [], events=events)
+        self.assertTrue(any(e[0] == "redo" for e in events), events)
+        self.assertLess(abs(r2.x), 1.0)
+        self.assertLess(abs(r2.y - 24), 0.75)
+
+    def test_a_chained_drive_hands_over_at_its_exit_range(self):
+        r, _trace, events = self.drive(pc.sim_move_to_point_hard, minSpeed=60, earlyExitRange=6)
+        self.assertAlmostEqual(48 - r.y, 6, delta=0.8)
+        self.assertGreater((r.vl + r.vr) / 2, 20, "still rolling into the next move")
+
+    def test_export_plan_add_and_read_back(self):
+        b = pc.new_block("moveToPoint", x=10, y=20, timeout=1500)
+        code = pc.block_code(b)
+        self.assertTrue(code.startswith("moveToPointHard(10.00, 20.00, 1500, {"), code)
+        self.assertEqual(pc.block_to_plan_add(b).split()[8], "2")       # dir slot: hold the path
+        self.assertEqual(pc.parse_auto_line(code), b)
+        slow = dict(b, decelRange=8.0, decelSpeed=40)
+        code = pc.block_code(slow)
+        self.assertTrue(code.endswith(", true, 8.00, 40);"), code)
+        self.assertEqual(pc.parse_auto_line(code), slow)
+        plain = dict(b, holdPath=False)
+        self.assertTrue(pc.block_code(plain).startswith("chassis.moveToPoint("))
+        self.assertEqual(pc.block_to_plan_add(plain).split()[8], "0")
+        self.assertEqual(pc.parse_auto_line(pc.block_code(plain)), plain)
