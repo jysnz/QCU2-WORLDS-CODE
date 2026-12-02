@@ -190,6 +190,13 @@ bool liftWaitDone(int timeoutMs, bool (*cancelled)() = nullptr);
 // homeLift(true) on its own task, so the robot can drive while the lift comes down. liftWaitDone()
 // waits for it too, and pinPickup() won't take a pin until it has finished.
 void liftHomeAsync(bool (*cancelled)() = nullptr);
+// THE ARM ON THE HIGH STAGES: a level whose scoring combo is "armstall_up" (Level5-7) stalls the arm up while
+// the lift drives there (not after it arrives); going from there to another level stalls it down ("arm_stall_d"),
+// also while the lift moves. A level call waits for both the lift and the arm.
+// True when the last arm combo started was the stall up (the arm is up, or on its way).
+bool liftArmIsUp();
+// Plays "arm_stall_d" and waits for it (8 s at most). False when there is no such combo, or it was cancelled.
+bool liftArmStallDown(bool (*cancelled)() = nullptr);
 // Drives to the current level's drop position with the claw closed, and opens it only once the lift
 // is there. It stays closed if the lift doesn't arrive in time, or the level has no drop position.
 void shootToGoal(int timeoutMs);

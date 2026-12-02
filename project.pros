@@ -1,7 +1,7 @@
 {
   "py/object": "pros.conductor.project.Project",
   "py/state": {
-    "project_name": "24VEXAA",
+    "project_name": "24",
     "target": "v5",
     "templates": {
       "LemLib": {
@@ -654,7 +654,7 @@
     },
     "upload_options": {
       "icon": "alien",
-      "slot": 1
+      "slot": 2
     },
     "use_early_access": false
   }

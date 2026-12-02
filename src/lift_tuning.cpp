@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 bool liftTunerActive = false;
 
@@ -365,6 +366,88 @@ static void startCombo(int comboIdx, uint32_t nowMs) {
     combo = Combo{true, comboIdx, newPlayback(cfg.combos[comboIdx].steps, nowMs)};
 }
 
+// === The arm on the high stages ==============================================
+// A level whose scoring combo is the arm-stall-UP combo (Level5, Level6, Level7) is an arm-up stage: the arm
+// stalls up WHILE the lift drives there, instead of after it arrives. Going from there to any other level, the
+// arm stalls DOWN, also while the lift moves. (Drop positions leave the arm as it is.) The two combos are found
+// by name, so renaming either in the lift tuner switches this off.
+static const char *const ARM_UP_COMBO = "armstall_up";
+static const char *const ARM_DOWN_COMBO = "arm_stall_d";
+static std::atomic<uint32_t> armRun{0};  // the arm combo playing now: starting another stops the one before
+static std::atomic<int> armPlaying{0};   // arm combos still running on their own task
+static std::atomic<bool> armIsUp{false}; // the last arm combo started was the stall up
+
+static void serviceSlots(uint32_t nowMs);
+
+// Index of the combo called `name`, -1 if there is none. (Caller holds mtx.)
+static int comboNamed(const char *name) {
+    for (int i = 0; i < cfg.comboCount; i++)
+        if (std::strcmp(cfg.combos[i].name, name) == 0) return i;
+    return -1;
+}
+
+// (Caller holds mtx.)
+static bool isArmUpLevel(const LiftLevel &l) {
+    const int up = comboNamed(ARM_UP_COMBO);
+    return up >= 0 && l.combo == up;
+}
+
+// Plays combo idx on its own task, alongside whatever the lift is doing. (Caller holds mtx.)
+static void startArmCombo(int idx, bool up) {
+    if (idx < 0 || idx >= cfg.comboCount || cfg.combos[idx].stepCount == 0) return;
+    const uint32_t run = ++armRun;
+    armIsUp = up;
+    auto cb = std::make_shared<LiftCombo>(cfg.combos[idx]);
+    armPlaying++;
+    pros::Task([cb, run] {
+        Playback play = newPlayback(cb->steps, pros::millis());
+        while (armRun == run) { // a newer arm combo takes over: this one stops starting steps
+            const uint32_t nowMs = pros::millis();
+            mtx.take();
+            const bool done = advancePlayback(cb->steps, cb->stepCount, play, nowMs);
+            serviceSlots(nowMs);
+            mtx.give();
+            if (done) break;
+            pros::delay(10);
+        }
+        armPlaying--;
+    });
+}
+
+// Going to level `l` (its scoring position): starts the arm combo that goes with it. Returns true when the arm
+// stalls up for this level, so its combo must not play again on arrival. (Caller holds mtx.)
+static bool armForLevel(const LiftLevel &l) {
+    if (isArmUpLevel(l)) {
+        startArmCombo(l.combo, true);
+        return true;
+    }
+    if (armIsUp) startArmCombo(comboNamed(ARM_DOWN_COMBO), false);
+    return false;
+}
+
+static bool waitArm(uint32_t timeoutMs, bool (*cancelled)() = nullptr) {
+    const uint32_t start = pros::millis();
+    while (armPlaying > 0) {
+        if ((cancelled && cancelled()) || pros::millis() - start >= timeoutMs) return false;
+        pros::delay(10);
+    }
+    return true;
+}
+
+bool liftArmIsUp() { return armIsUp; }
+
+bool liftArmStallDown(bool (*cancelled)()) {
+    mtx.take();
+    const int down = comboNamed(ARM_DOWN_COMBO);
+    if (down >= 0) startArmCombo(down, false);
+    mtx.give();
+    if (down < 0) return false;
+    if (waitArm(8000, cancelled)) return true;
+    armRun++; // cancelled or stuck: stop it
+    claw_arm.move_velocity(0);
+    return false;
+}
+
 static void goToLevel(int idx, uint32_t nowMs, bool toDrop = false) {
     idx = std::clamp(idx, 0, std::max(0, cfg.levelCount - 1));
     if (cfg.levelCount == 0) return;
@@ -376,6 +459,7 @@ static void goToLevel(int idx, uint32_t nowMs, bool toDrop = false) {
     targetActive = true;
     targetSetMs = nowMs;
     arrivalCombo = toDrop ? l.dropCombo : l.combo;
+    if (!toDrop && armForLevel(l)) arrivalCombo = -1; // the arm is already on its way up
     releaseOnArrival = toDrop;
     lift.move_absolute(targetAngle, 200);
 }
@@ -690,6 +774,9 @@ static void runLevelBlocking(int idx, bool toDrop, int timeoutMs, bool releaseOn
     if (idx < 0 || idx >= cfg.levelCount || (toDrop && cfg.levels[idx].dropAngle < 0)) { mtx.give(); return; }
     double angle = std::max(LIFT_FLOOR_DEG, toDrop ? cfg.levels[idx].dropAngle : cfg.levels[idx].angle);
     int comboIdx = toDrop ? cfg.levels[idx].dropCombo : cfg.levels[idx].combo;
+    // the arm goes up (or back down) alongside the lift, not after it
+    const bool armStarted = !toDrop && (isArmUpLevel(cfg.levels[idx]) || armIsUp);
+    if (!toDrop && armForLevel(cfg.levels[idx])) comboIdx = -1;
     LiftCombo cb = {};
     if (comboIdx >= 0 && comboIdx < cfg.comboCount) cb = cfg.combos[comboIdx];
     curLevel = idx;
@@ -702,6 +789,7 @@ static void runLevelBlocking(int idx, bool toDrop, int timeoutMs, bool releaseOn
     if (toDrop && releaseOnArrival && std::fabs(liftPositionDeg() - angle) <= ARRIVED_DEG)
         setClawPiston(true); // ON = open: let go
     if (cb.stepCount > 0) liftPlayCombo(cb.steps, cb.stepCount, false);
+    if (armStarted) waitArm(8000); // done when the lift AND the arm are there
 }
 
 static std::atomic<int> asyncLevelRuns{0}; // levels still running on their own task

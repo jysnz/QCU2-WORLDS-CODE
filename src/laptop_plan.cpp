@@ -447,6 +447,8 @@ void laptopPlanScreen() {
             mtx.give();
         }
         if (doHome) {
+            // from the high stages (arm up): the arm stalls down first, then the lift comes home
+            if (liftArmIsUp()) liftArmStallDown(homingCancelled);
             homeLift(true, homingCancelled);
             homeLiftArm(homingCancelled);
             mtx.take();
