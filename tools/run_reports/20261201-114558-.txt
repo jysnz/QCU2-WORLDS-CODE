@@ -1,0 +1,19 @@
+RUN REPORT  #1  ?  INCOMPLETE  0.00 s  (0 samples every 20 ms)
+WARNING: only 13 of ? lines of this recording arrived, even after asking the robot again (0 requests sent, the robot acknowledged 0). What follows is what did arrive.
+
+SENSOR CHECK: this recording has no sensor data (the robot's firmware is older than this report, or those lines never arrived).
+
+EVENTS
+    0.90 s  step   5  R 8.5V 1.9A 8:0 9:86 10:87 11:79 12:84       (-0.3, -58.6) -4.4 deg
+    1.07 s  step   6  step 6 begin                                 (0.3, -55.4) -19.6 deg
+    1.20 s  step   7  R 8.5V 2.0A 8:0 9:63 10:98 11:72 12:78       (0.4, -53.0) -29.8 deg
+    1.50 s  step   7  L 0.0V 0.0A 3:0 4:0 5:0 6:2 7:5              (-0.3, -47.4) -67.9 deg
+    1.50 s  step   7  R 9.2V 1.9A 8:0 9:102 10:97 11:106 12:101    (-0.3, -47.4) -67.9 deg
+    1.79 s  step   7  L 4.1V 1.3A 3:28 4:25 5:32 6:9 7:42          (-3.4, -43.2) -108.6 deg
+    2.10 s  step   7  R 5.1V 1.9A 8:0 9:56 10:66 11:65 12:46       (-8.9, -44.7) -115.4 deg
+    2.40 s  step   7  L 3.8V 1.4A 3:22 4:18 5:43 6:18 7:22         (-12.8, -47.1) -103.3 deg
+    2.40 s  step   7  R 4.0V 2.2A 8:0 9:-4 10:6 11:8 12:6          (-12.8, -47.1) -103.3 deg
+    2.77 s  step   8  step 8 begin                                 (-13.0, -47.3) -100.0 deg
+    2.77 s  step   9  step 9 begin                                 (-13.0, -47.3) -100.0 deg
+    3.00 s  step   9  L 2.9V 1.4A 3:9 4:6 5:9 6:10 7:7             (-12.9, -47.6) -95.3 deg
+    3.00 s  step   9  R -3.0V 1.0A 8:-13 9:-19 10:-21 11:-22 12:-21 (-12.9, -47.6) -95.3 deg

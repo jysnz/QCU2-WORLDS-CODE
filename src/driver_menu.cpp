@@ -169,6 +169,8 @@ static void linkReader(void *) {
             linkMtx.give();
         } else if (strncmp(line, "LT ", 3) == 0) {
             liftTuningHandleLine(line);
+        } else if (strncmp(line, "LOG SAVE ", 9) == 0) {
+            runlog::setEnabled(line[9] != '0'); // the laptop's "save run log" setting
         } else if (strncmp(line, "LOG NEED ", 9) == 0) {
             runlog::resend(line + 9); // the laptop wants lines of the run recording (again)
         } else if (strncmp(line, "OC ", 3) == 0) {
@@ -179,7 +181,15 @@ static void linkReader(void *) {
     }
 }
 
+// The menu's line is only sent when it changes, plus a heartbeat every kLinkHeartbeatMs so the laptop knows
+// the brain is still there (it gives up after 6 s of silence) and catches up on a line the radio dropped.
+// It used to send the whole line every 150 ms whether it changed or not: on the HOME screen that is ~270
+// bytes, 6-7 times a second, and over the controller's radio that flood made the controller drop out.
+static const uint32_t kLinkHeartbeatMs = 1000;
+
 static void linkWriter(void *) {
+    std::string sent;
+    uint32_t sentMs = 0;
     while (true) {
         linkMtx.take();
         std::string s = linkState;
@@ -187,7 +197,12 @@ static void linkWriter(void *) {
         linkMtx.give();
         if (runlog::sending()) ms = std::max(ms, 500); // a recording is going out: leave it most of the link
         if (!fieldctl::vexnet()) {
-            printf("%s\n", s.c_str());
+            const uint32_t now = pros::millis();
+            if (s != sent || now - sentMs >= kLinkHeartbeatMs) {
+                printf("%s\n", s.c_str());
+                sent = s;
+                sentMs = now;
+            }
             liftTuningSendTelemetry(); // only prints while the lift tuner window is open
         }
         pros::delay(ms);

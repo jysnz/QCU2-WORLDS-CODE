@@ -304,7 +304,7 @@ void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note
     char info[64];
     std::snprintf(info, sizeof(info), "%.0f/s  %lu frames  %lu bad", L.fps, (unsigned long)L.frames, (unsigned long)L.badLines);
     frame.text(FONT_SMALL, 200, 63, info, GRAY);
-    // the claw: it closes by itself when the reading is 0..10 mm (see the page loop); tap to toggle it
+    // the claw: it closes by itself when the reading is 0..ClawAutoGrab::MAX_MM (60) mm (see the page loop); tap to toggle it
     bool clawOn = clawPistonExtended();
     frame.fillRoundRect(kClaw.x0, kClaw.y0, kClaw.x1, kClaw.y1, 8, clawOn ? GREEN : AXIS);
     frame.text(FONT_SMALL, (kClaw.x0 + kClaw.x1) / 2, kClaw.y0 + 6, clawOn ? "CLAW ON" : "CLAW OFF", clawOn ? 0x000000 : WHITE,
@@ -451,7 +451,7 @@ void distanceDiagControl() {
         // The diagnostic closes the claw in the pickup range without raising the lift.
         if (autoClaw.update(distanceReadMm(0), liftInClawPickupRange(), !clawPistonExtended(), false, now)) {
             setClawPiston(false); // OFF = close on the object
-            std::snprintf(note, sizeof(note), "In the claw (0-10 mm): claw OFF (grab)");
+            std::snprintf(note, sizeof(note), "In the claw (0-%d mm): claw OFF (grab)", ClawAutoGrab::MAX_MM);
             noteUntilMs = now + 3000;
             controller.rumble(".");
         }

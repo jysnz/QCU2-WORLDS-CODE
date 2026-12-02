@@ -95,7 +95,7 @@ static pros::MotorGroup chassisLeft(reversedPorts(right_motor_group), pros::Moto
 static pros::MotorGroup chassisRight(reversedPorts(left_motor_group), pros::MotorGears::green);
 lemlib::Drivetrain drivetrain(&chassisLeft, &chassisRight, TRACK_WIDTH, lemlib::Omniwheel::NEW_325, DRIVE_RPM, 2);
 lemlib::OdomSensors sensors(&verticalTracking, nullptr, &horizontalTracking, nullptr, &imu);
-lemlib::ControllerSettings lateral_controller(40, 0, 190, 3, 1, 100, 3, 500, 20);
+lemlib::ControllerSettings lateral_controller(40, 0, 313, 3, 1, 100, 3, 500, 20);
 lemlib::ControllerSettings angular_controller(13, 0, 90, 0, 1, 100, 3, 500, 0);
 lemlib::ExpoDriveCurve throttle_curve(3, 10, 1.019);
 lemlib::ExpoDriveCurve steer_curve(3, 10, 1.019);

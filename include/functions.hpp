@@ -3,6 +3,17 @@
 // ─── Catapult
 // ─────────────────────────────────────────────────────────────────
 #include <sys/_intsup.h>
+#include "lemlib/api.hpp"
+
+// moveToPoint that slows down near the end (the planner exports these for a moveToPoint with a
+// "decel range"). Full speed until `decelRange` inches from (x, y), then the rest at `decelSpeed`.
+// Same async / waitUntilDone behaviour as chassis.moveToPoint. decelRange <= 0, a decelSpeed not
+// below maxSpeed, or a move shorter than 1.25 * decelRange makes it a plain moveToPoint.
+void moveToPointDecel(float x, float y, int timeoutMs, lemlib::MoveToPointParams params,
+                      float decelRange, float decelSpeed, bool async = true);
+// Like moveToPointDecel, but the speed falls in `steps` stages (2-8) over the last decelRange inches.
+void moveToPointSmooth(float x, float y, int timeoutMs, lemlib::MoveToPointParams params,
+                       float decelRange, float decelSpeed, bool async = true, int steps = 4);
 
 void drivetrainReset();
 bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed = 127,

@@ -400,6 +400,7 @@ class Mirror(tk.Canvas):
 
 # how long without a screen update before the link counts as lost; short gaps happen after a run
 SILENCE_LIMIT_S = 6.0
+BUSY_S = 1.0        # a gap longer than this between looks is the window's doing, not the robot's
 
 
 # -- links ----------------------------------------------------------------------------------------------
@@ -527,7 +528,7 @@ class FakeRobot:
         d["frames"] += 3
         if now > d["note_until"]:
             d["note"] = ""
-        if d["note"] == "" and shown <= 10 and not d["claw"]:    # the auto-claw, like the brain's page
+        if d["note"] == "" and shown <= 60 and not d["claw"]:    # the auto-claw, like the brain's page
             d["claw"], d["note"], d["note_until"] = 1, "In the claw (0-10 mm): claw ON", now + 3
         footer = d["note"] or "Working. Offset -60 by default: a reading of 60 mm shows as 0. SET REF re-calibrates."
         return (f"RUI|DISTANCE|5|5|20|{d['frames']}|{d['bad']}|{shown}|{raw}|{d['offset']}|{1 if d['offset'] == -60 else 0}|"
@@ -650,6 +651,9 @@ class App(lt.tk.Tk):
         self.planner = None
         self.pid_tuner = None
         self._log_backlog = []          # LOG| lines that arrived before the planner window existed
+        self._polled_at = None          # when poll() last finished
+        self._opening = None            # (thread, result, port) while a link is being opened
+        self._closing = None            # the thread closing the last link
         k = max(1, round(2 * lt.SCALE))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
@@ -712,8 +716,10 @@ class App(lt.tk.Tk):
             self.retry_job = None
         self.last_odom = 0
         self.last_line = None
+        if getattr(self, "_opening", None) is not None:
+            return                      # one is already being opened in the background
         if self.link:
-            self.link.close()
+            self._close_in_background(self.link)
             self.link = None
         if self.tuner_proc and self.tuner_proc.poll() is None:
             self.set_conn("Lift tuner window has the USB port", "wait")
@@ -739,19 +745,54 @@ class App(lt.tk.Tk):
             self.lblNote.configure(text="Plug in the brain over USB and close pros terminal / the lift tuner. Retrying…", fg=C.danger)
             self._schedule_retry()
             return
-        try:
-            vexcom = find_vexcom() if is_controller_port(port) else None
-            if is_controller_port(port) and not vexcom:
-                self.set_conn("Controller found, vexcom missing", "bad")
-                self.lblNote.configure(text="The controller's radio needs vexcom.exe (installed with the PROS VS Code extension).", fg=C.danger)
-                self._schedule_retry(3000)
-                return
-            self.link = VexcomLink(port, vexcom, self.debug) if vexcom else Link(port, self.debug)
-        except Exception as e:
+        controller = is_controller_port(port)
+        vexcom = find_vexcom() if controller else None
+        if controller and not vexcom:
+            self.set_conn("Controller found, vexcom missing", "bad")
+            self.lblNote.configure(text="The controller's radio needs vexcom.exe (installed with the PROS VS Code extension).", fg=C.danger)
+            self._schedule_retry(3000)
+            return
+        # Opening takes seconds through the controller (vexcom is run, and waited for, more than
+        # once): it happens on its own thread, so the windows can still be used meanwhile.
+        result = {}
+
+        def open_it():
+            try:
+                if getattr(self, "_closing", None) is not None:
+                    self._closing.join()        # the old link lets go of the port first
+                result["link"] = VexcomLink(port, vexcom, self.debug) if vexcom else Link(port, self.debug)
+            except Exception as e:  # noqa: BLE001
+                result["error"] = e
+
+        self._opening = (threading.Thread(target=open_it, daemon=True), result, port)
+        self._opening[0].start()
+        self.set_conn(f"Connecting on {port}…", "wait")
+
+    def _close_in_background(self, link, discard=False):
+        """Closing a controller link runs vexcom too: off the window's thread as well."""
+        def close_it():
+            try:
+                link.close(discard_pending=True) if discard and isinstance(link, VexcomLink) else link.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._closing = threading.Thread(target=close_it, daemon=True)
+        self._closing.start()
+
+    def _check_opening(self):
+        """The background open has finished: take the link, or say why not and try again."""
+        thread, result, port = self._opening
+        if thread.is_alive():
+            return
+        self._opening = None
+        if "error" in result:
             self.set_conn(f"Can't open {port}", "bad")
-            self.lblNote.configure(text=f"{e}  (is another program using the port?)", fg=C.danger)
+            self.lblNote.configure(text=f"{result['error']}  (is another program using the port?)", fg=C.danger)
             self._schedule_retry()
             return
+        if self.link is not None or (self.tuner_proc and self.tuner_proc.poll() is None):
+            self._close_in_background(result["link"])   # no longer wanted
+            return
+        self.link = result["link"]
         self.last_rui = 0.0
         self.got_line, self.connected_at = False, time.monotonic()
         self.set_conn(f"Waiting for robot on {port}", "wait")
@@ -762,17 +803,15 @@ class App(lt.tk.Tk):
 
     def _retry(self):
         self.retry_job = None
-        if self.link is None and not (self.tuner_proc and self.tuner_proc.poll() is None):
+        if self.link is None and getattr(self, "_opening", None) is None \
+                and not (self.tuner_proc and self.tuner_proc.poll() is None):
             self.connect()
 
     def _lost_link(self):
         old, self.link = self.link, None
         if self.planner is not None:
             self.planner.connectionLost()
-        if isinstance(old, VexcomLink):
-            old.close(discard_pending=True)
-        else:
-            old.close()
+        self._close_in_background(old, discard=True)
         self.set_conn("Connection lost — reconnecting", "wait")
         self._schedule_retry()
 
@@ -787,15 +826,32 @@ class App(lt.tk.Tk):
 
     def open_tuner(self):
         if self.link:
-            self.link.close()
+            self._close_in_background(self.link)
             self.link = None
+        if getattr(self, "_closing", None) is not None:
+            self._closing.join(timeout=20)      # the tuner needs the port free
         args = [sys.executable, os.path.join(HERE, "lift_tuner.py")] + (["--demo"] if self.demo else [])
         self.tuner_proc = subprocess.Popen(args)
         self.set_conn("Lift tuner window has the USB port", "wait")
         self.lblNote.configure(text="Close the lift tuner window to get this one back.", fg=C.muted)
 
     # -- incoming
+    def _not_silence(self, began):
+        """The window was busy from `began` (drawing, planning, writing a report): lines could not
+        be read, so that time is not the robot being silent."""
+        now = time.monotonic()
+        if now - began > BUSY_S:
+            if self.last_rui:
+                self.last_rui = now
+            self.connected_at = now
+
     def poll(self):
+        last = getattr(self, "_polled_at", None)
+        if last is not None:
+            self._not_silence(last)             # busy since the last look
+        began = time.monotonic()
+        if getattr(self, "_opening", None) is not None:
+            self._check_opening()
         if self.tuner_proc and self.tuner_proc.poll() is not None:
             self.tuner_proc = None
             self.connect()
@@ -814,6 +870,7 @@ class App(lt.tk.Tk):
                 except queue.Empty:
                     pass
                 self._pump_pid_lines()
+                self._not_silence(began)        # busy just now, working through what arrived
                 if (not self.demo and self.link and not getattr(self, "got_line", True)
                         and time.monotonic() - self.connected_at > 3):
                     # The port opened, but not one line has come back: the brain is not talking on it.
@@ -845,6 +902,7 @@ class App(lt.tk.Tk):
             if live != self.odom_online:
                 self.odom_online = live
                 self.calibration.update_state(self.data, live)
+        self._polled_at = time.monotonic()
         self.after(40, self.poll)
 
     def on_line(self, line):

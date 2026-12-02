@@ -20,6 +20,9 @@
 
 namespace runlog {
 
+// Off: nothing is recorded or sent (the laptop's "save run log" setting, "LOG SAVE 0|1"). On when
+// the program starts.
+void setEnabled(bool on);
 void begin(const char *name);   // start recording (drops the previous recording)
 void end(const char *status);   // stop; send the recording to the laptop in the background
 void setStep(int idx);          // the plan step the samples belong to from now on (-1 = none)

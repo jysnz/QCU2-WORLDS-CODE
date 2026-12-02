@@ -1,0 +1,223 @@
+{
+  "start": [
+    -0.4,
+    -57.2,
+    0.0
+  ],
+  "blocks": [
+    {
+      "kind": "liftToLevel",
+      "level": "Level2",
+      "position": "LIFT",
+      "waitLift": "NO",
+      "timeout": 2000
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -0.4,
+      "y": -62.7,
+      "timeout": 1300,
+      "forwards": false,
+      "maxSpeed": 127,
+      "minSpeed": 127.0,
+      "earlyExitRange": 1.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -0.4,
+      "y": -55.1,
+      "timeout": 700,
+      "forwards": true,
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 6.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 313.67,
+      "timeout": 1050,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 3.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -16.9,
+      "y": -48.8,
+      "timeout": 800,
+      "forwards": true,
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 6.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 271.7,
+      "timeout": 1150,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 3.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -16.5,
+      "y": -48.8,
+      "timeout": 1350,
+      "forwards": true,
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 0.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "liftToLevel",
+      "level": "Level1",
+      "position": "LIFT",
+      "waitLift": "YES",
+      "timeout": 2000
+    },
+    {
+      "kind": "claw",
+      "clawWhich": "CLAW",
+      "clawState": "ON"
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -1.6,
+      "y": -59.9,
+      "timeout": 1800,
+      "forwards": false,
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 0.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 269.43,
+      "timeout": 1500,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 0.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -57.5,
+      "y": -60.7,
+      "timeout": 2900,
+      "forwards": true,
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 0.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "claw",
+      "clawWhich": "CLAW",
+      "clawState": "OFF"
+    },
+    {
+      "kind": "liftToLevel",
+      "level": "Level2",
+      "position": "LIFT",
+      "waitLift": "NO",
+      "timeout": 2000
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 68.17,
+      "timeout": 2100,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 0.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 93.17,
+      "timeout": 950,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 40.0,
+      "earlyExitRange": 6.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -30.9,
+      "y": -50.6,
+      "timeout": 1500,
+      "forwards": true,
+      "maxSpeed": 127,
+      "minSpeed": 50.0,
+      "earlyExitRange": 0.0,
+      "decelRange": 0.0,
+      "decelSpeed": 0.0,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "liftToLevel",
+      "level": "Level2",
+      "position": "DROP",
+      "waitLift": "YES",
+      "timeout": 2000
+    }
+  ],
+  "waypoints": []
+}

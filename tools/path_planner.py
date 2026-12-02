@@ -443,8 +443,8 @@ class PlannerWindow(tk.Toplevel):
             self._hazardCache = (key, found)
         front, back, half = self.frontEdge(), self.backEdge(), self.robotSize()[1] / 2.0
         for i, what, inches, (x, y, th) in self._hazardCache[1]:
-            if self.isHidden(i):
-                continue
+            if self.isHidden(i) or self.blocks[i]["kind"] in EXPANDED or what != "wall":
+                continue                # touching a goal is usually on purpose (scoring): no box
             s, c = math.sin(math.radians(th)), math.cos(math.radians(th))
             body = [self.toMap(x + s * a + c * k, y + c * a - s * k)
                     for a, k in ((front, -half), (front, half), (-back, half), (-back, -half))]
@@ -1546,6 +1546,13 @@ class PlannerWindow(tk.Toplevel):
             .pack(fill="x", padx=10)
         hint(sz, "Off: Go to matchload drives to the spot, closes the claw and goes to score "
                  "without checking for a pin. It applies to every plan.")
+        self.saveLogVar = tk.BooleanVar(value=load_save_log())
+        tk.Checkbutton(sz, text="save run log (the robot records each run and sends it back)",
+                       anchor="w", variable=self.saveLogVar, command=self.saveLogChanged) \
+            .pack(fill="x", padx=10)
+        hint(sz, "Off: the robot records and sends nothing, and no report is made. The robot "
+                 "is told when you change this, when it connects and before each run; after its "
+                 "program restarts it records until it is told again.")
 
         # selected route point, like path.jerryio's "Control" panel
         pt = section(rob, "selected point")
@@ -1826,6 +1833,22 @@ class PlannerWindow(tk.Toplevel):
         self.refreshList()
         self.showParams()
         self.redrawMap()
+
+    def sendSaveLog(self):
+        if self.link:
+            self.link._send(f"LOG SAVE {int(bool(self.saveLogVar.get()))}")
+
+    def saveLogChanged(self):
+        on = bool(self.saveLogVar.get())
+        try:
+            save_save_log(on)
+        except OSError as err:
+            messagebox.showerror("Run log", "The choice is in use now, but it could not be "
+                                 f"saved and won't be remembered:\n{err}", parent=self)
+        if not on:      # stop waiting for, and asking after, a recording
+            self._awaitLog = self._logRxAt = None
+            self.logReader = run_analysis.LogReader()
+        self.sendSaveLog()
 
     def pinSensorChanged(self):
         try:
@@ -5123,6 +5146,7 @@ class PlannerWindow(tk.Toplevel):
             else:
                 self.pendingRun = lo
         self.uploadTries = 1
+        self.sendSaveLog()
         if which is None and self.setStartVar.get():
             # The route is in field coordinates, so it only matches the map if
             # the robot starts where the map says it does. Without this the
@@ -5178,7 +5202,8 @@ class PlannerWindow(tk.Toplevel):
             self._stepPoses[self._stepT0[0]] = self.robotPose
         seconds = t - self._runT0
         self._runT0 = self._stepT0 = self._idleSince = None
-        self._awaitLog = time.time()        # the robot should now send its recording
+        if self.saveLogVar.get():
+            self._awaitLog = time.time()    # the robot should now send its recording
         if seconds >= 0.3:          # nothing real runs for less: that was the plan being cleared
             self.recordRun(seconds, status)
 
@@ -5248,17 +5273,19 @@ class PlannerWindow(tk.Toplevel):
 
     def applyState(self, state):
         """Called by remote_touch with every parsed RUI state."""
+        if self.reconnecting or not getattr(self, "_toldSaveLog", False):
+            self._toldSaveLog = True
+            self.sendSaveLog()          # a new connection: the robot may have restarted
         self.reconnecting = False
         self.onBrainScreen = state["screen"] == "PLANNER"
         plot = state.get("plot")
         if plot:
             self.robotPose = (plot["poseX"], plot["poseY"], plot["poseTheta"])
-        if self.onBrainScreen:
-            # the brain empties its path on a new run or a pose reset; keeping
-            # the old one would leave last run's line lying under the new one
-            self.robotPath = state.get("path") or []
-        elif state.get("path"):
+        if state.get("path"):
             self.robotPath = state["path"]
+        elif self.onBrainScreen and (state.get("plan") or ("",))[0] == "IDLE":
+            self.robotPath = []         # the plan was cleared or the pose reset
+        # (otherwise an update without the path: the brain sends it only now and then after a run)
         planKnown = bool(state.get("plan"))     # a line without the plan field says nothing about it
         status, idx, count = state.get("plan") or (self.planStatus[0], self.planStatus[1],
                                                     self.planStatus[2])

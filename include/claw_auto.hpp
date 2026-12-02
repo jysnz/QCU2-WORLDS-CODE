@@ -5,10 +5,10 @@
 // When the distance sensor sees something inside the claw, close the claw and raise the lift -- once per
 // object, and only with the lift in the pickup range. Header only and free of robot calls.
 //
-// The sensor's readings already include the -60 mm offset (distance_diag.hpp), so "0 to 10 mm" is an object
+// The sensor's readings already include the -60 mm offset (distance_diag.hpp), so "0 to 60 mm" is an object
 // sitting in the claw.
 struct ClawAutoGrab {
-  static constexpr int MAX_MM = 10;             // a reading of 0..MAX_MM means something is in the claw
+  static constexpr int MAX_MM = 60;             // a reading of 0..MAX_MM means something is in the claw
   static constexpr uint32_t REARM_AFTER_MS = 300;  // out of that zone this long = the object is gone
   static constexpr double RAISE_DEG = 280;         // how far the lift goes up once it has the object
   static constexpr uint32_t RAISE_TIMEOUT_MS = 1500;  // give up if the lift cannot get there

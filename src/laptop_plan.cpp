@@ -45,7 +45,11 @@ struct Step {
 };
 
 const size_t kMaxSteps = 320; // (a Go to matchload with cycles is about 18 steps a cycle)
-const int kMaxTrail = 120;       // points sent to the laptop (the trail is thinned to this)
+const int kMaxTrail = 30;        // points sent to the laptop (the trail is thinned to this)
+// Every screen update is printed several times a second, so the path (the long part of it) only rides
+// along while a run is going, and otherwise for kTrailShowMs in every kTrailEveryMs. Sent every time
+// after a run, it crowded the link until the laptop took the robot for gone.
+const std::uint32_t kTrailEveryMs = 3000, kTrailShowMs = 500;
 const size_t kStoredTrail = 1200;
 
 // -- shared with the link reader task --
@@ -466,7 +470,8 @@ void laptopPlanScreen() {
             int stride = std::max(1, (n + kMaxTrail - 1) / kMaxTrail);
             int pos = std::snprintf(line, sizeof(line), "RUI|PLANNER|%d|%d|%d|%.2f|%.2f|%.2f|", (int)status, (int)curBlock, count,
                                     pose.x, pose.y, pose.theta);
-            for (int i = 0; i < n && pos < (int)sizeof(line) - 24; i += stride)
+            const bool withTrail = status == RUNNING || now % kTrailEveryMs < kTrailShowMs;
+            for (int i = 0; withTrail && i < n && pos < (int)sizeof(line) - 24; i += stride)
                 pos += std::snprintf(line + pos, sizeof(line) - pos, "%s%.1f,%.1f", i ? ";" : "", trail[i].first, trail[i].second);
             mtx.give();
             driverMenuPublish(line);

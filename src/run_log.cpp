@@ -416,10 +416,25 @@ void senderTask(void *) {
 
 namespace runlog {
 
+static volatile bool enabled = true;
+
+void setEnabled(bool on) {
+  if (on == enabled) return; // the laptop says it before every run: only a change does anything
+  enabled = on;
+  if (on) return;
+  rec = false;
+  sendMutex.take(); // and whatever is still going out stops
+  sendReady = false;
+  needCount = 0;
+  memset(needBits, 0, sizeof(needBits));
+  sendMutex.give();
+}
+
 bool recording() { return rec; }
 bool sending() { return sendReady && needCount > 0; }
 
 void begin(const char *name) {
+  if (!enabled) return;
   static bool started = false;
   if (!started) {
     started = true;

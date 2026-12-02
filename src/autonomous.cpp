@@ -20,155 +20,155 @@ void auto_30sec_auto() {
     chassis.moveToPoint(0.30, -63.00, 800, {.forwards = false, .maxSpeed = 127, .minSpeed = 127, .earlyExitRange = 0.00});  // 1: moveToPoint (0.3, -63.0) BWD 800ms
     autoStep(2);
     while (chassis.isInMotion()) pros::delay(10);  // 2: waitUntilDone
-    // planner-shoot {"kind": "shootAtGoal", "x": -24, "y": -48, "goalSide": "RIGHT", "push": 3.0, "drive": "STRAIGHT", "earlyExitRange": 6.0, "isPin": "YES", "shootLevel": "CURRENT", "liftOnWay": "NO", "smoothMotion": true, "timeout": 2000}
+    // planner-shoot {"kind": "shootAtGoal", "goalTimeout": 0, "x": -24, "y": -48, "goalSide": "RIGHT", "push": 3.0, "drive": "STRAIGHT", "earlyExitRange": 6.0, "isPin": "YES", "shootLevel": "CURRENT", "liftOnWay": "NO", "smoothMotion": true, "timeout": 2000}
     autoStep(3);
-    chassis.moveToPoint(-2.10, -55.30, 750, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 3: moveToPoint
+    chassis.moveToPoint(-9.00, -48.00, 1300, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 3: moveToPoint (-9.0, -48.0) 1300ms
     autoStep(4);
     while (chassis.isInMotion()) pros::delay(10);  // 4: waitUntilDone
     autoStep(5);
-    chassis.moveToPoint(-15.70, -48.00, 1900, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 5: moveToPoint
+    chassis.moveToPoint(-15.70, -48.00, 1550, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 5: moveToPoint (-15.7, -48.0) 1550ms
     autoStep(6);
     while (chassis.isInMotion()) pros::delay(10);  // 6: waitUntilDone
     autoStep(7);
-    chassis.turnToPoint(-24.00, -48.00, 1400, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 7: turnToPoint
+    liftRunLevel(0, false, false, 2000);  // 7: liftToLevel Level1 LIFT
     autoStep(8);
-    while (chassis.isInMotion()) pros::delay(10);  // 8: waitUntilDone
-    autoStep(9);
-    liftRunLevel(0, false, false, 2000);  // 9: liftToLevel Level1 LIFT
-    autoStep(10);
-    setClawPiston(true);  // 10: claw ON
+    setClawPiston(true);  // 8: claw ON
     // planner-shoot-end
+    autoStep(9);
+    chassis.moveToPoint(-1.60, -57.80, 950, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 9: moveToPoint (-1.6, -57.8) BWD 950ms
+    autoStep(10);
+    while (chassis.isInMotion()) pros::delay(10);  // 10: waitUntilDone
+    // planner-shoot {"kind": "goToMatchload", "matchTimeout": 0, "goalTimeout": 0, "x": -70.2, "y": -60.4, "goalX": -24, "goalY": -48, "goalSide": "LEFT", "cycles": 6, "getPinFromIntake": false, "intakeWaitMs": 1000, "confirmMs": 500, "stopIfNoPin": false, "avoidPins": false, "forwards": true, "lineUpIn": 10.0, "backupIn": 8.0, "backOffIn": 8.0, "smoothMotion": true, "matchSpeed": 127, "goalSpeed": 127, "homeAsync": true, "level": "Level2", "waitLift": "NO", "minSpeed": 0, "maxSpeed": 127, "push": 3.0, "timeout": 2000, "cycleLevels": ["Level5", "Level5", "Level5", "Level5", "Level7"]}
     autoStep(11);
-    chassis.moveToPoint(-1.60, -57.80, 950, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 11: moveToPoint (-1.6, -57.8) BWD 950ms
+    chassis.moveToPoint(-31.60, -60.40, 1800, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 11: moveToPoint (-31.6, -60.4) 1800ms
     autoStep(12);
     while (chassis.isInMotion()) pros::delay(10);  // 12: waitUntilDone
-    // planner-shoot {"kind": "goToMatchload", "x": -70.2, "y": -60.4, "goalX": -24, "goalY": -48, "goalSide": "LEFT", "cycles": 6, "getPinFromIntake": false, "intakeWaitMs": 1000, "confirmMs": 500, "stopIfNoPin": false, "avoidPins": false, "forwards": true, "lineUpIn": 10.0, "backupIn": 8.0, "backOffIn": 8.0, "smoothMotion": true, "matchSpeed": 127, "goalSpeed": 127, "homeAsync": true, "level": "Level2", "waitLift": "NO", "minSpeed": 0, "maxSpeed": 127, "push": 3.0, "timeout": 2000, "cycleLevels": ["Level5", "Level5", "Level5", "Level5", "Level7"]}
     autoStep(13);
-    chassis.moveToPoint(-51.60, -60.40, 1400, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 13: moveToPoint (-51.6, -60.4) 1400ms
+    chassis.moveToPoint(-61.60, -60.40, 2250, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 13: moveToPoint (-61.6, -60.4) 2250ms
     autoStep(14);
     while (chassis.isInMotion()) pros::delay(10);  // 14: waitUntilDone
     autoStep(15);
-    chassis.moveToPose(-61.60, -60.40, 270.00, 950, {.forwards = true, .horizontalDrift = 0.00, .lead = 0.30, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 15: moveToPose (-61.6, -60.4) hdg 270.0 950ms
+    if (!pinPickup(false, 500, true, false, false)) return;  // 15: pinPickup sensor 500 ms, leave at once
     autoStep(16);
-    while (chassis.isInMotion()) pros::delay(10);  // 16: waitUntilDone
+    liftRunLevel(1, false, true, 2000);  // 16: liftToLevel Level2 LIFT (async)
     autoStep(17);
-    if (!pinPickup(false, 500, true, false, false)) return;  // 17: pinPickup sensor 500 ms, leave at once
+    chassis.moveToPoint(-53.30, -60.30, 700, {.forwards = false, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 17: moveToPoint (-53.3, -60.3) BWD 700ms
     autoStep(18);
-    liftRunLevel(1, false, true, 2000);  // 18: liftToLevel Level2 LIFT (async)
+    while (chassis.isInMotion()) pros::delay(10);  // 18: waitUntilDone
     autoStep(19);
-    chassis.moveToPoint(-49.60, -60.40, 850, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 19: moveToPoint (-49.6, -60.4) BWD 850ms
+    chassis.moveToPoint(-39.60, -48.00, 2100, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 19: moveToPoint (-39.6, -48.0) 2100ms
     autoStep(20);
     while (chassis.isInMotion()) pros::delay(10);  // 20: waitUntilDone
     autoStep(21);
-    chassis.turnToHeading(30.64, 1350, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 21: turnToHeading
+    chassis.moveToPoint(-32.30, -48.00, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 21: moveToPoint (-32.3, -48.0) 1500ms
     autoStep(22);
     while (chassis.isInMotion()) pros::delay(10);  // 22: waitUntilDone
     autoStep(23);
-    chassis.moveToPoint(-42.20, -51.50, 900, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 23: moveToPoint
+    liftWaitDone(5000);  // 23: wait for the lift
     autoStep(24);
-    while (chassis.isInMotion()) pros::delay(10);  // 24: waitUntilDone
+    shootToGoal(2000);  // 24: shootToGoal (drop at current level, then open claw)
     autoStep(25);
-    chassis.moveToPoint(-32.30, -48.00, 1650, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 25: moveToPoint
+    chassis.moveToPoint(-39.80, -48.10, 1300, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 25: moveToPoint (-39.8, -48.1) BWD 1300ms
     autoStep(26);
     while (chassis.isInMotion()) pros::delay(10);  // 26: waitUntilDone
     autoStep(27);
-    chassis.turnToPoint(-24.00, -48.00, 1350, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 27: turnToPoint
+    liftHomeAsync();  // 27: homeLift (async)
     autoStep(28);
-    while (chassis.isInMotion()) pros::delay(10);  // 28: waitUntilDone
+    chassis.moveToPoint(-54.20, -60.40, 1850, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 28: moveToPoint (-54.2, -60.4) 1850ms
     autoStep(29);
-    liftWaitDone(5000);  // 29: wait for the lift
+    while (chassis.isInMotion()) pros::delay(10);  // 29: waitUntilDone
     autoStep(30);
-    shootToGoal(2000);  // 30: shootToGoal (drop at current level, then open claw)
+    liftWaitDone(5000);  // 30: wait for the lift
     autoStep(31);
-    chassis.moveToPoint(-39.60, -48.10, 800, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 31: moveToPoint (-39.6, -48.1) BWD 800ms
+    chassis.moveToPoint(-61.60, -60.40, 1550, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 31: moveToPoint (-61.6, -60.4) 1550ms
     autoStep(32);
     while (chassis.isInMotion()) pros::delay(10);  // 32: waitUntilDone
     autoStep(33);
-    liftHomeAsync();  // 33: homeLift (async)
+    if (!pinPickup(false, 500, true, false, false)) return;  // 33: pinPickup sensor 500 ms, leave at once
     autoStep(34);
-    chassis.turnToPoint(-51.60, -60.40, 850, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 34: turnToPoint (-51.6, -60.4) 850ms
+    liftRunLevel(4, false, true, 2000);  // 34: liftToLevel Level5 LIFT (async)
     autoStep(35);
-    while (chassis.isInMotion()) pros::delay(10);  // 35: waitUntilDone
+    chassis.moveToPoint(-56.00, -57.50, 650, {.forwards = false, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 35: moveToPoint (-56.0, -57.5) BWD 650ms
     autoStep(36);
-    chassis.moveToPoint(-51.60, -60.40, 700, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 36: moveToPoint (-51.6, -60.4) 700ms
+    while (chassis.isInMotion()) pros::delay(10);  // 36: waitUntilDone
     autoStep(37);
-    while (chassis.isInMotion()) pros::delay(10);  // 37: waitUntilDone
+    chassis.moveToPoint(-40.00, -48.00, 2150, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 37: moveToPoint (-40.0, -48.0) 2150ms
     autoStep(38);
-    liftWaitDone(5000);  // 38: wait for the lift
+    while (chassis.isInMotion()) pros::delay(10);  // 38: waitUntilDone
     autoStep(39);
-    chassis.moveToPose(-61.60, -60.40, 270.00, 1000, {.forwards = true, .horizontalDrift = 0.00, .lead = 0.30, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 39: moveToPose (-61.6, -60.4) hdg 270.0 1000ms
+    chassis.moveToPoint(-32.30, -48.00, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 39: moveToPoint (-32.3, -48.0) 1500ms
     autoStep(40);
     while (chassis.isInMotion()) pros::delay(10);  // 40: waitUntilDone
     autoStep(41);
-    if (!pinPickup(false, 500, true, false, false)) return;  // 41: pinPickup sensor 500 ms, leave at once
+    liftWaitDone(5000);  // 41: wait for the lift
     autoStep(42);
-    liftRunLevel(4, false, true, 2000);  // 42: liftToLevel Level5 LIFT (async)
+    shootToGoal(2000);  // 42: shootToGoal (drop at current level, then open claw)
     autoStep(43);
-    chassis.moveToPoint(-49.60, -60.40, 900, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 43: moveToPoint (-49.6, -60.4) BWD 900ms
+    chassis.moveToPoint(-39.80, -48.10, 1300, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 43: moveToPoint (-39.8, -48.1) BWD 1300ms
     autoStep(44);
     while (chassis.isInMotion()) pros::delay(10);  // 44: waitUntilDone
     autoStep(45);
-    chassis.turnToHeading(30.59, 1350, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 45: turnToHeading
+    liftHomeAsync();  // 45: homeLift (async)
     autoStep(46);
-    while (chassis.isInMotion()) pros::delay(10);  // 46: waitUntilDone
+    chassis.moveToPoint(-54.20, -60.40, 1850, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 46: moveToPoint (-54.2, -60.4) 1850ms
     autoStep(47);
-    chassis.moveToPoint(-42.20, -51.50, 850, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 47: moveToPoint
+    while (chassis.isInMotion()) pros::delay(10);  // 47: waitUntilDone
     autoStep(48);
-    while (chassis.isInMotion()) pros::delay(10);  // 48: waitUntilDone
+    liftWaitDone(5000);  // 48: wait for the lift
     autoStep(49);
-    chassis.moveToPoint(-32.30, -48.00, 1650, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 49: moveToPoint
+    chassis.moveToPoint(-61.60, -60.40, 1550, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 49: moveToPoint (-61.6, -60.4) 1550ms
     autoStep(50);
     while (chassis.isInMotion()) pros::delay(10);  // 50: waitUntilDone
     autoStep(51);
-    chassis.turnToPoint(-24.00, -48.00, 1350, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 51: turnToPoint
+    if (!pinPickup(false, 500, true, false, false)) return;  // 51: pinPickup sensor 500 ms, leave at once
     autoStep(52);
-    while (chassis.isInMotion()) pros::delay(10);  // 52: waitUntilDone
+    liftRunLevel(4, false, true, 2000);  // 52: liftToLevel Level5 LIFT (async)
     autoStep(53);
-    liftWaitDone(5000);  // 53: wait for the lift
+    chassis.moveToPoint(-56.00, -57.50, 650, {.forwards = false, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 53: moveToPoint (-56.0, -57.5) BWD 650ms
     autoStep(54);
-    shootToGoal(2000);  // 54: shootToGoal (drop at current level, then open claw)
+    while (chassis.isInMotion()) pros::delay(10);  // 54: waitUntilDone
     autoStep(55);
-    chassis.moveToPoint(-39.60, -48.10, 800, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 55: moveToPoint (-39.6, -48.1) BWD 800ms
+    chassis.moveToPoint(-40.00, -48.00, 2150, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 55: moveToPoint (-40.0, -48.0) 2150ms
     autoStep(56);
     while (chassis.isInMotion()) pros::delay(10);  // 56: waitUntilDone
     autoStep(57);
-    liftHomeAsync();  // 57: homeLift (async)
+    chassis.moveToPoint(-32.30, -48.00, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 57: moveToPoint (-32.3, -48.0) 1500ms
     autoStep(58);
-    chassis.turnToPoint(-51.60, -60.40, 850, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 58: turnToPoint (-51.6, -60.4) 850ms
+    while (chassis.isInMotion()) pros::delay(10);  // 58: waitUntilDone
     autoStep(59);
-    while (chassis.isInMotion()) pros::delay(10);  // 59: waitUntilDone
+    liftWaitDone(5000);  // 59: wait for the lift
     autoStep(60);
-    chassis.moveToPoint(-51.60, -60.40, 700, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 60: moveToPoint (-51.6, -60.4) 700ms
+    shootToGoal(2000);  // 60: shootToGoal (drop at current level, then open claw)
     autoStep(61);
-    while (chassis.isInMotion()) pros::delay(10);  // 61: waitUntilDone
+    chassis.moveToPoint(-39.80, -48.10, 1300, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 61: moveToPoint (-39.8, -48.1) BWD 1300ms
     autoStep(62);
-    liftWaitDone(5000);  // 62: wait for the lift
+    while (chassis.isInMotion()) pros::delay(10);  // 62: waitUntilDone
     autoStep(63);
-    chassis.moveToPose(-61.60, -60.40, 270.00, 1000, {.forwards = true, .horizontalDrift = 0.00, .lead = 0.30, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 63: moveToPose (-61.6, -60.4) hdg 270.0 1000ms
+    liftHomeAsync();  // 63: homeLift (async)
     autoStep(64);
-    while (chassis.isInMotion()) pros::delay(10);  // 64: waitUntilDone
+    chassis.moveToPoint(-54.20, -60.40, 1850, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 64: moveToPoint (-54.2, -60.4) 1850ms
     autoStep(65);
-    if (!pinPickup(false, 500, true, false, false)) return;  // 65: pinPickup sensor 500 ms, leave at once
+    while (chassis.isInMotion()) pros::delay(10);  // 65: waitUntilDone
     autoStep(66);
-    liftRunLevel(4, false, true, 2000);  // 66: liftToLevel Level5 LIFT (async)
+    liftWaitDone(5000);  // 66: wait for the lift
     autoStep(67);
-    chassis.moveToPoint(-49.60, -60.40, 900, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 67: moveToPoint (-49.6, -60.4) BWD 900ms
+    chassis.moveToPoint(-61.60, -60.40, 1550, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 67: moveToPoint (-61.6, -60.4) 1550ms
     autoStep(68);
     while (chassis.isInMotion()) pros::delay(10);  // 68: waitUntilDone
     autoStep(69);
-    chassis.turnToHeading(30.59, 1350, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 69: turnToHeading
+    if (!pinPickup(false, 500, true, false, false)) return;  // 69: pinPickup sensor 500 ms, leave at once
     autoStep(70);
-    while (chassis.isInMotion()) pros::delay(10);  // 70: waitUntilDone
+    liftRunLevel(4, false, true, 2000);  // 70: liftToLevel Level5 LIFT (async)
     autoStep(71);
-    chassis.moveToPoint(-42.20, -51.50, 850, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 71: moveToPoint
+    chassis.moveToPoint(-56.00, -57.50, 650, {.forwards = false, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 71: moveToPoint (-56.0, -57.5) BWD 650ms
     autoStep(72);
     while (chassis.isInMotion()) pros::delay(10);  // 72: waitUntilDone
     autoStep(73);
-    chassis.moveToPoint(-32.30, -48.00, 1650, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 73: moveToPoint
+    chassis.moveToPoint(-40.00, -48.00, 2150, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 73: moveToPoint (-40.0, -48.0) 2150ms
     autoStep(74);
     while (chassis.isInMotion()) pros::delay(10);  // 74: waitUntilDone
     autoStep(75);
-    chassis.turnToPoint(-24.00, -48.00, 1350, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 75: turnToPoint
+    chassis.moveToPoint(-32.30, -48.00, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 75: moveToPoint (-32.3, -48.0) 1500ms
     autoStep(76);
     while (chassis.isInMotion()) pros::delay(10);  // 76: waitUntilDone
     autoStep(77);
@@ -176,149 +176,77 @@ void auto_30sec_auto() {
     autoStep(78);
     shootToGoal(2000);  // 78: shootToGoal (drop at current level, then open claw)
     autoStep(79);
-    chassis.moveToPoint(-39.60, -48.10, 800, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 79: moveToPoint (-39.6, -48.1) BWD 800ms
+    chassis.moveToPoint(-39.80, -48.10, 1300, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 79: moveToPoint (-39.8, -48.1) BWD 1300ms
     autoStep(80);
     while (chassis.isInMotion()) pros::delay(10);  // 80: waitUntilDone
     autoStep(81);
     liftHomeAsync();  // 81: homeLift (async)
     autoStep(82);
-    chassis.turnToPoint(-51.60, -60.40, 850, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 82: turnToPoint (-51.6, -60.4) 850ms
+    chassis.moveToPoint(-54.20, -60.40, 1850, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 82: moveToPoint (-54.2, -60.4) 1850ms
     autoStep(83);
     while (chassis.isInMotion()) pros::delay(10);  // 83: waitUntilDone
     autoStep(84);
-    chassis.moveToPoint(-51.60, -60.40, 700, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 84: moveToPoint (-51.6, -60.4) 700ms
+    liftWaitDone(5000);  // 84: wait for the lift
     autoStep(85);
-    while (chassis.isInMotion()) pros::delay(10);  // 85: waitUntilDone
+    chassis.moveToPoint(-61.60, -60.40, 1550, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 85: moveToPoint (-61.6, -60.4) 1550ms
     autoStep(86);
-    liftWaitDone(5000);  // 86: wait for the lift
+    while (chassis.isInMotion()) pros::delay(10);  // 86: waitUntilDone
     autoStep(87);
-    chassis.moveToPose(-61.60, -60.40, 270.00, 1000, {.forwards = true, .horizontalDrift = 0.00, .lead = 0.30, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 87: moveToPose (-61.6, -60.4) hdg 270.0 1000ms
+    if (!pinPickup(false, 500, true, false, false)) return;  // 87: pinPickup sensor 500 ms, leave at once
     autoStep(88);
-    while (chassis.isInMotion()) pros::delay(10);  // 88: waitUntilDone
+    liftRunLevel(4, false, true, 2000);  // 88: liftToLevel Level5 LIFT (async)
     autoStep(89);
-    if (!pinPickup(false, 500, true, false, false)) return;  // 89: pinPickup sensor 500 ms, leave at once
+    chassis.moveToPoint(-56.00, -57.50, 650, {.forwards = false, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 89: moveToPoint (-56.0, -57.5) BWD 650ms
     autoStep(90);
-    liftRunLevel(4, false, true, 2000);  // 90: liftToLevel Level5 LIFT (async)
+    while (chassis.isInMotion()) pros::delay(10);  // 90: waitUntilDone
     autoStep(91);
-    chassis.moveToPoint(-49.60, -60.40, 900, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 91: moveToPoint (-49.6, -60.4) BWD 900ms
+    chassis.moveToPoint(-40.00, -48.00, 2150, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 91: moveToPoint (-40.0, -48.0) 2150ms
     autoStep(92);
     while (chassis.isInMotion()) pros::delay(10);  // 92: waitUntilDone
     autoStep(93);
-    chassis.turnToHeading(30.59, 1350, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 93: turnToHeading
+    chassis.moveToPoint(-32.30, -48.00, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 93: moveToPoint (-32.3, -48.0) 1500ms
     autoStep(94);
     while (chassis.isInMotion()) pros::delay(10);  // 94: waitUntilDone
     autoStep(95);
-    chassis.moveToPoint(-42.20, -51.50, 850, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 95: moveToPoint
+    liftWaitDone(5000);  // 95: wait for the lift
     autoStep(96);
-    while (chassis.isInMotion()) pros::delay(10);  // 96: waitUntilDone
+    shootToGoal(2000);  // 96: shootToGoal (drop at current level, then open claw)
     autoStep(97);
-    chassis.moveToPoint(-32.30, -48.00, 1650, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 97: moveToPoint
+    chassis.moveToPoint(-39.80, -48.10, 1300, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 97: moveToPoint (-39.8, -48.1) BWD 1300ms
     autoStep(98);
     while (chassis.isInMotion()) pros::delay(10);  // 98: waitUntilDone
     autoStep(99);
-    chassis.turnToPoint(-24.00, -48.00, 1350, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 99: turnToPoint
+    liftHomeAsync();  // 99: homeLift (async)
     autoStep(100);
-    while (chassis.isInMotion()) pros::delay(10);  // 100: waitUntilDone
+    chassis.moveToPoint(-54.20, -60.40, 1850, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 100: moveToPoint (-54.2, -60.4) 1850ms
     autoStep(101);
-    liftWaitDone(5000);  // 101: wait for the lift
+    while (chassis.isInMotion()) pros::delay(10);  // 101: waitUntilDone
     autoStep(102);
-    shootToGoal(2000);  // 102: shootToGoal (drop at current level, then open claw)
+    liftWaitDone(5000);  // 102: wait for the lift
     autoStep(103);
-    chassis.moveToPoint(-39.60, -48.10, 800, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 103: moveToPoint (-39.6, -48.1) BWD 800ms
+    chassis.moveToPoint(-61.60, -60.40, 1550, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 103: moveToPoint (-61.6, -60.4) 1550ms
     autoStep(104);
     while (chassis.isInMotion()) pros::delay(10);  // 104: waitUntilDone
     autoStep(105);
-    liftHomeAsync();  // 105: homeLift (async)
+    if (!pinPickup(false, 500, true, false, false)) return;  // 105: pinPickup sensor 500 ms, leave at once
     autoStep(106);
-    chassis.turnToPoint(-51.60, -60.40, 850, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 106: turnToPoint (-51.6, -60.4) 850ms
+    liftRunLevel(6, false, true, 2000);  // 106: liftToLevel Level7 LIFT (async)
     autoStep(107);
-    while (chassis.isInMotion()) pros::delay(10);  // 107: waitUntilDone
+    chassis.moveToPoint(-56.00, -57.50, 650, {.forwards = false, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 107: moveToPoint (-56.0, -57.5) BWD 650ms
     autoStep(108);
-    chassis.moveToPoint(-51.60, -60.40, 700, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 108: moveToPoint (-51.6, -60.4) 700ms
+    while (chassis.isInMotion()) pros::delay(10);  // 108: waitUntilDone
     autoStep(109);
-    while (chassis.isInMotion()) pros::delay(10);  // 109: waitUntilDone
+    chassis.moveToPoint(-40.00, -48.00, 2150, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 109: moveToPoint (-40.0, -48.0) 2150ms
     autoStep(110);
-    liftWaitDone(5000);  // 110: wait for the lift
+    while (chassis.isInMotion()) pros::delay(10);  // 110: waitUntilDone
     autoStep(111);
-    chassis.moveToPose(-61.60, -60.40, 270.00, 1000, {.forwards = true, .horizontalDrift = 0.00, .lead = 0.30, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 111: moveToPose (-61.6, -60.4) hdg 270.0 1000ms
+    chassis.moveToPoint(-32.30, -48.00, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 111: moveToPoint (-32.3, -48.0) 1500ms
     autoStep(112);
     while (chassis.isInMotion()) pros::delay(10);  // 112: waitUntilDone
     autoStep(113);
-    if (!pinPickup(false, 500, true, false, false)) return;  // 113: pinPickup sensor 500 ms, leave at once
+    liftWaitDone(5000);  // 113: wait for the lift
     autoStep(114);
-    liftRunLevel(4, false, true, 2000);  // 114: liftToLevel Level5 LIFT (async)
-    autoStep(115);
-    chassis.moveToPoint(-49.60, -60.40, 900, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 115: moveToPoint (-49.6, -60.4) BWD 900ms
-    autoStep(116);
-    while (chassis.isInMotion()) pros::delay(10);  // 116: waitUntilDone
-    autoStep(117);
-    chassis.turnToHeading(30.59, 1350, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 117: turnToHeading
-    autoStep(118);
-    while (chassis.isInMotion()) pros::delay(10);  // 118: waitUntilDone
-    autoStep(119);
-    chassis.moveToPoint(-42.20, -51.50, 850, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 119: moveToPoint
-    autoStep(120);
-    while (chassis.isInMotion()) pros::delay(10);  // 120: waitUntilDone
-    autoStep(121);
-    chassis.moveToPoint(-32.30, -48.00, 1650, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 121: moveToPoint
-    autoStep(122);
-    while (chassis.isInMotion()) pros::delay(10);  // 122: waitUntilDone
-    autoStep(123);
-    chassis.turnToPoint(-24.00, -48.00, 1350, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 123: turnToPoint
-    autoStep(124);
-    while (chassis.isInMotion()) pros::delay(10);  // 124: waitUntilDone
-    autoStep(125);
-    liftWaitDone(5000);  // 125: wait for the lift
-    autoStep(126);
-    shootToGoal(2000);  // 126: shootToGoal (drop at current level, then open claw)
-    autoStep(127);
-    chassis.moveToPoint(-39.60, -48.10, 800, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 127: moveToPoint (-39.6, -48.1) BWD 800ms
-    autoStep(128);
-    while (chassis.isInMotion()) pros::delay(10);  // 128: waitUntilDone
-    autoStep(129);
-    liftHomeAsync();  // 129: homeLift (async)
-    autoStep(130);
-    chassis.turnToPoint(-51.60, -60.40, 850, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 130: turnToPoint (-51.6, -60.4) 850ms
-    autoStep(131);
-    while (chassis.isInMotion()) pros::delay(10);  // 131: waitUntilDone
-    autoStep(132);
-    chassis.moveToPoint(-51.60, -60.40, 700, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 132: moveToPoint (-51.6, -60.4) 700ms
-    autoStep(133);
-    while (chassis.isInMotion()) pros::delay(10);  // 133: waitUntilDone
-    autoStep(134);
-    liftWaitDone(5000);  // 134: wait for the lift
-    autoStep(135);
-    chassis.moveToPose(-61.60, -60.40, 270.00, 1000, {.forwards = true, .horizontalDrift = 0.00, .lead = 0.30, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 135: moveToPose (-61.6, -60.4) hdg 270.0 1000ms
-    autoStep(136);
-    while (chassis.isInMotion()) pros::delay(10);  // 136: waitUntilDone
-    autoStep(137);
-    if (!pinPickup(false, 500, true, false, false)) return;  // 137: pinPickup sensor 500 ms, leave at once
-    autoStep(138);
-    liftRunLevel(6, false, true, 2000);  // 138: liftToLevel Level7 LIFT (async)
-    autoStep(139);
-    chassis.moveToPoint(-49.60, -60.40, 900, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 139: moveToPoint (-49.6, -60.4) BWD 900ms
-    autoStep(140);
-    while (chassis.isInMotion()) pros::delay(10);  // 140: waitUntilDone
-    autoStep(141);
-    chassis.turnToHeading(30.59, 1350, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 20, .earlyExitRange = 5.00});  // 141: turnToHeading
-    autoStep(142);
-    while (chassis.isInMotion()) pros::delay(10);  // 142: waitUntilDone
-    autoStep(143);
-    chassis.moveToPoint(-42.20, -51.50, 850, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 143: moveToPoint
-    autoStep(144);
-    while (chassis.isInMotion()) pros::delay(10);  // 144: waitUntilDone
-    autoStep(145);
-    chassis.moveToPoint(-32.30, -48.00, 1650, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 145: moveToPoint
-    autoStep(146);
-    while (chassis.isInMotion()) pros::delay(10);  // 146: waitUntilDone
-    autoStep(147);
-    chassis.turnToPoint(-24.00, -48.00, 1350, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 147: turnToPoint
-    autoStep(148);
-    while (chassis.isInMotion()) pros::delay(10);  // 148: waitUntilDone
-    autoStep(149);
-    liftWaitDone(5000);  // 149: wait for the lift
-    autoStep(150);
-    shootToGoal(2000);  // 150: shootToGoal (drop at current level, then open claw)
+    shootToGoal(2000);  // 114: shootToGoal (drop at current level, then open claw)
     // planner-shoot-end
 }
 // END planner: auto_30sec_auto
@@ -458,6 +386,121 @@ void skills() {
     // planner-shoot-end
 }
 // END planner: skills
+
+// BEGIN planner: updated  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void updated() {
+    chassis.setPose(-0.40, -57.20, 0.00);  // start pose
+    liftRunLevel(1, false, true, 2000);  // 1: liftToLevel Level2 LIFT (async)
+    chassis.moveToPoint(-0.40, -62.70, 1300, {.forwards = false, .maxSpeed = 127, .minSpeed = 127, .earlyExitRange = 1.00});  // 2: moveToPoint (-0.4, -62.7) BWD 1300ms
+    while (chassis.isInMotion()) pros::delay(10);  // 3: waitUntilDone
+    chassis.moveToPoint(-0.40, -55.10, 700, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 4: moveToPoint (-0.4, -55.1) 700ms
+    while (chassis.isInMotion()) pros::delay(10);  // 5: waitUntilDone
+    chassis.turnToHeading(313.67, 1050, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 3.00});  // 6: turnToHeading hdg 313.7 1050ms
+    while (chassis.isInMotion()) pros::delay(10);  // 7: waitUntilDone
+    chassis.moveToPoint(-16.90, -48.80, 800, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 8: moveToPoint (-16.9, -48.8) 800ms
+    while (chassis.isInMotion()) pros::delay(10);  // 9: waitUntilDone
+    chassis.turnToHeading(271.70, 1150, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 3.00});  // 10: turnToHeading hdg 271.7 1150ms
+    while (chassis.isInMotion()) pros::delay(10);  // 11: waitUntilDone
+    chassis.moveToPoint(-16.50, -48.80, 1350, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 0.00});  // 12: moveToPoint (-16.5, -48.8) 1350ms
+    while (chassis.isInMotion()) pros::delay(10);  // 13: waitUntilDone
+    liftRunLevel(0, false, false, 2000);  // 14: liftToLevel Level1 LIFT
+    setClawPiston(true);  // 15: claw ON
+    while (chassis.isInMotion()) pros::delay(10);  // 16: waitUntilDone
+    chassis.moveToPoint(-1.60, -59.90, 1800, {.forwards = false, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 0.00});  // 17: moveToPoint (-1.6, -59.9) BWD 1800ms
+    while (chassis.isInMotion()) pros::delay(10);  // 18: waitUntilDone
+    chassis.turnToHeading(269.43, 1500, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 0.00});  // 19: turnToHeading hdg 269.4 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 20: waitUntilDone
+    chassis.moveToPoint(-57.50, -60.70, 2900, {.forwards = true, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 0.00});  // 21: moveToPoint (-57.5, -60.7) 2900ms
+    while (chassis.isInMotion()) pros::delay(10);  // 22: waitUntilDone
+    setClawPiston(false);  // 23: claw OFF
+    liftRunLevel(1, false, true, 2000);  // 24: liftToLevel Level2 LIFT (async)
+    chassis.turnToHeading(68.17, 2100, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 0.00});  // 25: turnToHeading hdg 68.2 2100ms
+    while (chassis.isInMotion()) pros::delay(10);  // 26: waitUntilDone
+    chassis.turnToHeading(93.17, 950, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 40, .earlyExitRange = 6.00});  // 27: turnToHeading hdg 93.2 950ms
+    while (chassis.isInMotion()) pros::delay(10);  // 28: waitUntilDone
+    chassis.moveToPoint(-30.90, -50.60, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 50, .earlyExitRange = 0.00});  // 29: moveToPoint (-30.9, -50.6) 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 30: waitUntilDone
+    liftRunLevel(1, true, false, 2000);  // 31: liftToLevel Level2 DROP
+}
+// END planner: updated
+
+// BEGIN planner: etonasiguro  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void etonasiguro() {
+    chassis.setPose(0.40, -57.50, 0.10);  // start pose
+    liftRunLevel(1, false, true, 2000);  // 1: liftToLevel Level2 LIFT (async)
+    chassis.moveToPoint(0.40, -63.30, 1300, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 2: moveToPoint (0.4, -63.3) BWD 1300ms
+    while (chassis.isInMotion()) pros::delay(10);  // 3: waitUntilDone
+    chassis.moveToPoint(0.40, -47.70, 1550, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 4: moveToPoint (0.4, -47.7) 1550ms
+    while (chassis.isInMotion()) pros::delay(10);  // 5: waitUntilDone
+    chassis.turnToHeading(270.00, 1700, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 6: turnToHeading hdg 270.0 1700ms
+    while (chassis.isInMotion()) pros::delay(10);  // 7: waitUntilDone
+    chassis.moveToPoint(-15.20, -47.40, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 3.00});  // 8: moveToPoint (-15.2, -47.4) 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 9: waitUntilDone
+    liftRunLevel(0, false, false, 2000);  // 10: liftToLevel Level1 LIFT
+    setClawPiston(true);  // 11: claw ON
+}
+// END planner: etonasiguro
+
+// BEGIN planner: auto_30sec  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void auto_30sec() {
+    chassis.setPose(-35.70, -63.00, 0.00);  // start pose
+    liftRunLevel(1, false, true, 2000);  // 1: liftToLevel Level2 LIFT (async)
+    chassis.swingToHeading(37.10, lemlib::DriveSide::RIGHT, 1150, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 80, .earlyExitRange = 2.00});  // 2: swingToHeading hdg 37.1 RIGHT 1150ms
+    while (chassis.isInMotion()) pros::delay(10);  // 3: waitUntilDone
+    chassis.moveToPoint(-28.60, -52.10, 1300, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 4: moveToPoint (-28.6, -52.1) 1300ms
+    while (chassis.isInMotion()) pros::delay(10);  // 5: waitUntilDone
+    liftRunLevel(0, false, false, 2000);  // 6: liftToLevel Level1 LIFT
+    setClawPiston(true);  // 7: claw ON
+    chassis.moveToPoint(-34.30, -58.30, 1250, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 8: moveToPoint (-34.3, -58.3) BWD 1250ms
+    while (chassis.isInMotion()) pros::delay(10);  // 9: waitUntilDone
+    chassis.turnToHeading(307.40, 1650, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 10: turnToHeading hdg 307.4 1650ms
+    while (chassis.isInMotion()) pros::delay(10);  // 11: waitUntilDone
+    moveToPointDecel(-38.40, -56.40, 1150, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00}, 2.00, 40);  // 12: moveToPoint (-38.4, -56.4) 1150ms
+    while (chassis.isInMotion()) pros::delay(10);  // 13: waitUntilDone
+    setClawPiston(false);  // 14: claw OFF
+    liftRunLevel(1, false, true, 2000);  // 15: liftToLevel Level2 LIFT (async)
+    chassis.swingToHeading(1.80, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 16: swingToHeading hdg 1.8 RIGHT 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 17: waitUntilDone
+    chassis.turnToHeading(82.16, 1650, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 18: turnToHeading hdg 82.2 1650ms
+    while (chassis.isInMotion()) pros::delay(10);  // 19: waitUntilDone
+    chassis.moveToPoint(-31.00, -48.50, 1400, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 20: moveToPoint (-31.0, -48.5) 1400ms
+    while (chassis.isInMotion()) pros::delay(10);  // 21: waitUntilDone
+    liftRunLevel(1, true, false, 2000);  // 22: liftToLevel Level2 DROP
+}
+// END planner: auto_30sec
+
+// BEGIN planner: etonaaaa  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void etonaaaa() {
+    chassis.setPose(-35.70, -63.00, 0.20);  // start pose
+    liftRunLevel(1, false, true, 2000);  // 1: liftToLevel Level2 LIFT (async)
+    chassis.swingToHeading(36.90, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 2: swingToHeading hdg 36.9 RIGHT 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 3: waitUntilDone
+    chassis.turnToHeading(42.15, 1000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 4: turnToHeading hdg 42.1 1000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 5: waitUntilDone
+    chassis.moveToPoint(-28.60, -52.90, 1350, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 6: moveToPoint (-28.6, -52.9) 1350ms
+    while (chassis.isInMotion()) pros::delay(10);  // 7: waitUntilDone
+    liftRunLevel(0, false, false, 2000);  // 8: liftToLevel Level1 LIFT
+    setClawPiston(true);  // 9: claw ON
+    chassis.moveToPoint(-33.50, -57.50, 1400, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 10: moveToPoint (-33.5, -57.5) BWD 1400ms
+    while (chassis.isInMotion()) pros::delay(10);  // 11: waitUntilDone
+    chassis.turnToHeading(303.15, 1800, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 12: turnToHeading hdg 303.1 1800ms
+    while (chassis.isInMotion()) pros::delay(10);  // 13: waitUntilDone
+    chassis.moveToPoint(-38.10, -55.10, 1450, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 14: moveToPoint (-38.1, -55.1) 1450ms
+    while (chassis.isInMotion()) pros::delay(10);  // 15: waitUntilDone
+    pros::delay(500);  // 16: wait 500 ms
+    setClawPiston(false);  // 17: claw OFF
+    liftRunLevel(1, false, true, 2000);  // 18: liftToLevel Level2 LIFT (async)
+    chassis.turnToHeading(35.79, 1750, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 19: turnToHeading hdg 35.8 1750ms
+    while (chassis.isInMotion()) pros::delay(10);  // 20: waitUntilDone
+    chassis.moveToPoint(-31.30, -51.00, 1350, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 21: moveToPoint (-31.3, -51.0) 1350ms
+    while (chassis.isInMotion()) pros::delay(10);  // 22: waitUntilDone
+    liftRunLevel(1, true, false, 2000);  // 23: liftToLevel Level2 DROP
+}
+// END planner: etonaaaa
 
 // No auton selector - only one autonomous routine.
 void runAutonomous() {

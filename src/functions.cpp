@@ -15,34 +15,60 @@
 #include <utility>
 #include <vector>
 
+namespace {
+// An angle folded into -180..180 degrees.
+float wrap180(float a) {
+  a = std::fmod(a + 180.0f, 360.0f);
+  if (a < 0) a += 360.0f;
+  return a - 180.0f;
+}
+} // namespace
+
+// goToPin, with the claw sensor (VL53L0X) driving the last few inches:
+//   1. turn to face the pin (odometry), then drive at it (odometry), watching the sensor.
+//   2. LOCK ON: once the sensor sees something LOCK_MM or closer that is where odometry says the pin is
+//      (same distance within LOCK_MATCH_IN, robot pointing within LOCK_BEARING_DEG of it), it stops following
+//      odometry and drives straight ahead, slowly, at what the sensor sees.
+//   3. STALL: locked on, if the reading stops falling (pushing the pin, blocked) or the pin drops out of the
+//      beam, it backs off BACKOFF_IN, turns in place to face the pin (odometry), and drives at it again --
+//      up to MAX_REAIMS times.
+//   4. As soon as the pin is in the claw (0..ClawAutoGrab::MAX_MM for PIN_CONFIRM_MS), anywhere on a forward
+//      drive: stop, close the claw, send the lift to `level` and return, so the routine moves on.
 bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forwards,
-             float reach, float decelRange, float decelSpeed, bool wallPin, bool /*useVision*/,
-             bool useIR, bool usePose, float earlyExitRange, bool (*cancelled)()) {
+             float reach, float /*decelRange*/, float decelSpeed, bool wallPin, bool /*useVision*/,
+             bool useIR, bool usePose, float /*earlyExitRange*/, bool (*cancelled)()) {
+  // decelRange and earlyExitRange are no longer used: the approach is one motion (no slow-down leg to hand
+  // over to). decelSpeed still sets the lock-on and re-aim speed.
+  // ── tuning ──
+  // The sensor only counts on forward drives (the claw leads), never during a turn (it sweeps past other
+  // pins), and not until the claw has opened (its fingers swinging past the sensor read as a pin). An empty
+  // claw reads just above MAX_MM, so a reading has to hold for PIN_CONFIRM_MS before it counts.
+  constexpr uint32_t CLAW_OPEN_SETTLE_MS = 250;
+  constexpr uint32_t PIN_CONFIRM_MS = 40;      // ~2 frames at the ESP32's 50 Hz
+  constexpr int LOCK_MM = 250;                 // lock on from this close (calibrated mm, ~10 in)
+  constexpr float LOCK_MATCH_IN = 4.0f;        // sensor and odometry must agree this well on the distance
+  constexpr float LOCK_BEARING_DEG = 20.0f;    // and the robot must point this close to the pin
+  constexpr uint32_t LOCK_CONFIRM_MS = 60;     // ~3 frames
+  constexpr int STALL_DROP_MM = 8;             // locked on, the reading must fall this much ...
+  constexpr uint32_t STALL_MS = 300;           // ... every this long, or the approach has stalled
+  constexpr int LOST_MARGIN_MM = 80;           // locked on, a reading past LOCK_MM + this (or none) ...
+  constexpr uint32_t LOST_MS = 120;            // ... for this long means the pin left the beam
+  constexpr int MAX_REAIMS = 2;
+  constexpr float BACKOFF_IN = 1.5f;           // back up before re-aiming so the open claw does not swipe
+                                               // the pin away while turning (0 = turn where it stands)
+  constexpr float degrees = 57.2957795f;
+
   const auto start = chassis.getPose();
   const float dx = x - start.x, dy = y - start.y;
   const float distance = std::hypot(dx, dy);
   auto stopped = [&] { return cancelled && cancelled(); };
   if (!std::isfinite(distance) || timeoutMs <= 0 || stopped()) return false;
+  const bool sensing = useIR && forwards;
+  if (sensing) distanceStartReader();
   setClawPiston(true); // ON = open, ready to take the pin
   const auto began = pros::millis();
   auto remaining = [&] { return std::max(0, timeoutMs - int(pros::millis() - began)); };
-  bool detected = false;
-  auto waitMotion = [&] {
-    pros::delay(10);
-    do {
-      if (useIR) {
-        const int mm = distanceReadRawMm(0);
-        detected = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
-      }
-      if (detected || stopped() || remaining() == 0) {
-        chassis.cancelMotion();
-        break;
-      }
-      if (!chassis.isInMotion()) break;
-      pros::delay(10);
-    } while (true);
-  };
-  constexpr float degrees = 57.2957795f;
+
   const float heading = wallPin && forwards
       ? (std::abs(x) > std::abs(y) ? std::copysign(90.0f, x) : (y >= 0 ? 0.0f : 180.0f))
       : std::atan2(dx, dy) * degrees;
@@ -51,36 +77,192 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
   const float endX = x - ux * offset, endY = y - uy * offset;
   const int speed = std::clamp(maxSpeed, 1, 127);
   const int slow = std::clamp(int(decelSpeed), 1, speed);
+  const int lockSpeed = std::clamp(slow, 30, 60);
+  runlog::event("pin target x=%.1f y=%.1f reach=%.2f", x, y, offset);
+
+  // Is a sensor reading of mm the pin we are going for (and not a wall, a goal or another pin)?
+  auto pinAhead = [&](int mm) {
+    if (mm <= ClawAutoGrab::MAX_MM || mm > LOCK_MM) return false;
+    const auto p = chassis.getPose();
+    const float odomIn = std::hypot(x - p.x, y - p.y) - offset;
+    const float bearing = wrap180(std::atan2(x - p.x, y - p.y) * degrees - p.theta);
+    return std::fabs(mm / 25.4f - odomIn) <= LOCK_MATCH_IN && std::fabs(bearing) <= LOCK_BEARING_DEG;
+  };
+
+  enum class Watch { None, Approach, Locked };
+  enum class Stop { Done, Grabbed, Lock, Stall, Out };
+  bool detected = false;
+  int lockMm = 0;
+  // Waits out the running motion, watching the sensor as `watch` says. Cancels the motion on any stop.
+  auto waitMotion = [&](Watch watch) -> Stop {
+    bool zone = false, lockSeen = false, lost = false;
+    uint32_t zoneSince = 0, lockSince = 0, lostSince = 0, bestAt = pros::millis();
+    int best = 1 << 30;
+    pros::delay(10);
+    while (true) {
+      const uint32_t now = pros::millis();
+      Stop why = Stop::Done;
+      bool stop = false;
+      if (watch != Watch::None && sensing && now - began >= CLAW_OPEN_SETTLE_MS) {
+        const int mm = distanceReadRawMm(0);
+        const bool inClaw = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
+        if (inClaw && !zone) zoneSince = now;
+        zone = inClaw;
+        if (zone && now - zoneSince >= PIN_CONFIRM_MS) {
+          detected = true;
+          why = Stop::Grabbed;
+          stop = true;
+        } else if (watch == Watch::Approach) {
+          const bool match = pinAhead(mm);
+          if (match && !lockSeen) lockSince = now;
+          lockSeen = match;
+          if (lockSeen && now - lockSince >= LOCK_CONFIRM_MS) {
+            lockMm = mm;
+            why = Stop::Lock;
+            stop = true;
+          }
+        } else if (watch == Watch::Locked) {
+          if (mm >= 0 && mm < best - STALL_DROP_MM) {
+            best = mm;
+            bestAt = now;
+          }
+          const bool gone = mm < 0 || mm > LOCK_MM + LOST_MARGIN_MM;
+          if (gone && !lost) lostSince = now;
+          lost = gone;
+          if ((lost && now - lostSince >= LOST_MS) || now - bestAt >= STALL_MS) {
+            why = Stop::Stall;
+            stop = true;
+          }
+        }
+      }
+      if (!stop && (stopped() || remaining() == 0)) {
+        why = Stop::Out;
+        stop = true;
+      }
+      if (stop) {
+        chassis.cancelMotion();
+        return why;
+      }
+      // Locked on and arrived without the pin in the claw: it is not where the sensor said, so re-aim.
+      if (!chassis.isInMotion()) return watch == Watch::Locked ? Stop::Stall : Stop::Done;
+      pros::delay(10);
+    }
+  };
+
+  auto drive = [&](float tx, float ty, int cap) -> Stop {
+    if (detected) return Stop::Grabbed;
+    if (stopped() || remaining() == 0) return Stop::Out;
+    if ((usePose || wallPin) && forwards)
+      chassis.moveToPose(tx, ty, heading, remaining(), {.maxSpeed = float(cap)}, true);
+    else
+      chassis.moveToPoint(tx, ty, remaining(), {.forwards = forwards, .maxSpeed = float(cap)}, true);
+    return waitMotion(Watch::Approach);
+  };
+
+  // Locked on: straight ahead along the current heading, slowly, a little past where the sensor sees it.
+  auto straight = [&]() -> Stop {
+    if (stopped() || remaining() == 0) return Stop::Out;
+    const auto p = chassis.getPose();
+    const float ahead = lockMm / 25.4f + 3.0f;
+    runlog::event("pin locked on %d mm ahead", lockMm);
+    chassis.moveToPoint(p.x + std::sin(p.theta / degrees) * ahead, p.y + std::cos(p.theta / degrees) * ahead,
+                        remaining(), {.forwards = true, .maxSpeed = float(lockSpeed)}, true);
+    return waitMotion(Watch::Locked);
+  };
+
+  int reaims = 0;
+  // Stalled: back off a little, then turn in place to face the pin. False when it may not try again.
+  auto reaim = [&]() -> bool {
+    if (++reaims > MAX_REAIMS || stopped() || remaining() == 0) return false;
+    runlog::event("pin stalled: re-aim %d", reaims);
+    if (BACKOFF_IN > 0) {
+      const auto p = chassis.getPose();
+      chassis.moveToPoint(p.x - std::sin(p.theta / degrees) * BACKOFF_IN,
+                          p.y - std::cos(p.theta / degrees) * BACKOFF_IN, std::min(remaining(), 400),
+                          {.forwards = false, .maxSpeed = 60}, true);
+      if (waitMotion(Watch::None) == Stop::Out) return false;
+    }
+    chassis.turnToPoint(x, y, std::min(remaining(), 700), {}, true);
+    return waitMotion(Watch::None) != Stop::Out;
+  };
+
+  Stop r = Stop::Done;
   if (distance > offset) {
     if (forwards && !usePose && offset > 0 && !wallPin) {
-      chassis.turnToHeading(heading, remaining(), {}, true);
-      waitMotion();
+      // Capped, and handed on within a few degrees: a turn that will not settle (against a pin or the wall)
+      // used to use up the whole timeout, leaving nothing for the drive.
+      const int turnMs = std::min(remaining(), std::max(500, remaining() * 45 / 100));
+      chassis.turnToHeading(heading, turnMs, {.minSpeed = 15, .earlyExitRange = 3}, true);
+      r = waitMotion(Watch::None);
     }
-    auto drive = [&](float tx, float ty, int cap, bool cruise) {
-      if (detected || stopped() || remaining() == 0) return;
-      const float minimum = cruise ? float(slow) : 0;
-      const float exit = cruise ? earlyExitRange : 0;
-      if ((usePose || wallPin) && forwards)
-        chassis.moveToPose(tx, ty, heading, remaining(),
-                           {.maxSpeed = float(cap), .minSpeed = minimum, .earlyExitRange = exit}, true);
-      else
-        chassis.moveToPoint(tx, ty, remaining(), {.forwards = forwards, .maxSpeed = float(cap),
-                             .minSpeed = minimum, .earlyExitRange = exit}, true);
-      waitMotion();
-    };
-    if (decelRange > 0 && distance - offset > decelRange * 1.25f && slow < speed)
-      drive(endX - ux * decelRange, endY - uy * decelRange, speed, true);
-    drive(endX, endY, decelRange > 0 ? slow : speed, false);
+    // One forward motion, straight to the end point. (There used to be two: a full-speed leg to decelRange
+    // short of it, then a slow leg. Near the pin, the sensor's lock-on now does the slowing down.)
+    if (r == Stop::Done) r = drive(endX, endY, speed);
   }
+  while (r == Stop::Lock || r == Stop::Stall) {
+    if (r == Stop::Lock) r = straight();
+    if (r == Stop::Stall) {
+      if (!reaim()) break;
+      r = drive(endX, endY, slow); // at it again: it can lock on again from here
+    }
+  }
+
   const auto end = chassis.getPose();
+  if (detected)
+    runlog::event("pin seen in the claw at (%.1f %.1f) %.1f in short of the end point", end.x, end.y,
+                  std::hypot(endX - end.x, endY - end.y));
+  runlog::event("pin drive ended seen=%d", detected ? 1 : 0);
   // Without a detection, only grab after arriving within the chassis settling band.
   if (stopped() || (!detected && distance > offset &&
-      !(std::hypot(endX - end.x, endY - end.y) <= 3.0f))) return false;
+      !(std::hypot(endX - end.x, endY - end.y) <= 3.0f))) {
+    if (!stopped()) runlog::event("pin missed: %.1f in from the end point", std::hypot(endX - end.x, endY - end.y));
+    return false;
+  }
   setClawPiston(false); // OFF = close on the pin
+  runlog::event("pin claws closed");
   pros::delay(80);
   if (stopped()) return false;
+  // The lift goes to its level on its own task, so the routine moves straight on to its next position.
   liftGoToLevel(level, true);
   return true;
+}
+
+void moveToPointDecel(float x, float y, int timeoutMs, lemlib::MoveToPointParams params,
+                      float decelRange, float decelSpeed, bool async) {
+  moveToPointSmooth(x, y, timeoutMs, params, decelRange, decelSpeed, async, 1);
+}
+
+void moveToPointSmooth(float x, float y, int timeoutMs, lemlib::MoveToPointParams params,
+                       float decelRange, float decelSpeed, bool async, int steps) {
+  lemlib::Pose pose = chassis.getPose();
+  float dist = std::hypot(x - pose.x, y - pose.y);
+  if (decelRange <= 0 || decelSpeed >= params.maxSpeed || dist <= decelRange * 1.25f) {
+    chassis.moveToPoint(x, y, timeoutMs, params, async);
+    return;
+  }
+  steps = std::clamp(steps, 1, 8);
+  float ux = (x - pose.x) / dist, uy = (y - pose.y) / dist;
+  // speed cap of stage i (1..steps): falls evenly to decelSpeed on the last one
+  auto stageSpeed = [&](int i) {
+    return decelSpeed + (params.maxSpeed - decelSpeed) * float(steps - i) / float(steps);
+  };
+  // cruise at full speed to decelRange short of the point, handed on without stopping
+  lemlib::MoveToPointParams cruise = params;
+  cruise.minSpeed = std::max(params.minSpeed, stageSpeed(1));
+  cruise.earlyExitRange = 2;
+  chassis.moveToPoint(x - ux * decelRange, y - uy * decelRange, timeoutMs, cruise, true);
+  for (int i = 1; i <= steps; i++) {
+    float left = decelRange * float(steps - i) / float(steps);  // inches still to go at its end
+    lemlib::MoveToPointParams stage = params;
+    stage.maxSpeed = stageSpeed(i);
+    if (i < steps) {
+      stage.minSpeed = stageSpeed(i + 1);
+      stage.earlyExitRange = 1.5f;
+    }  // the last stage keeps the caller's minSpeed / earlyExitRange
+    chassis.moveToPoint(x - ux * left, y - uy * left, timeoutMs, stage, true);
+  }
+  if (!async)
+    chassis.waitUntilDone();
 }
 
 bool pinPickup(bool fromIntake, int waitMs, bool useSensor, bool stopIfNoPin, bool waitRaise,

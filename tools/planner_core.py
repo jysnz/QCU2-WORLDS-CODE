@@ -852,6 +852,8 @@ PARAM_SPEC = {
     "smoothMotion": (True, "bool"),               # goToMatchload / shootAtGoal: flow where it costs no aim
     "goalSpeed": (127, "num"),                    # goToMatchload: top speed from the pickup to the shot
     "cycles": (1, "int"),                         # goToMatchload: fetch and score this many times
+    "goalTimeout": (0, "int"),                    # ms for each drive to the goal (0 = automatic)
+    "matchTimeout": (0, "int"),                   # ms for each drive to the matchload (0 = automatic)
     "matchSpeed": (127, "num"),                   # goToMatchload: top speed on the way to the matchload
     "homeAsync": (False, "bool"),                 # goToMatchload: lower the lift while driving back
     "standoff": (10.0, "num"),                    # (old plans: robot centre to goal centre; now computed from push)
@@ -906,7 +908,7 @@ KIND_PARAMS = {
     # wait for a lift level started async, without sending it again (that would replay its combo)
     "liftWait": ["timeout"],
     # square up to the matchload at (x, y), take the pin, score it on the goal at (goalX, goalY)
-    "goToMatchload": ["x", "y", "goalX", "goalY", "goalSide", "cycles", "getPinFromIntake", "intakeWaitMs",
+    "goToMatchload": ["matchTimeout", "goalTimeout", "x", "y", "goalX", "goalY", "goalSide", "cycles", "getPinFromIntake", "intakeWaitMs",
                       "confirmMs", "stopIfNoPin", "avoidPins", "forwards", "lineUpIn",
                       "backupIn", "backOffIn", "smoothMotion", "matchSpeed", "goalSpeed",
                       "homeAsync", "level", "waitLift", "minSpeed",
@@ -917,7 +919,7 @@ KIND_PARAMS = {
     # inches from this one, faces it, raises the lift to shootLevel and drops
     # earlyExitRange: on a SMOOTH drive, how far (in) from each point on the way round the goals the
     # robot is allowed to hand over to the next leg without stopping (0 = stop on every point)
-    "shootAtGoal": ["x", "y", "goalSide", "push", "drive", "earlyExitRange", "isPin", "shootLevel",
+    "shootAtGoal": ["goalTimeout", "x", "y", "goalSide", "push", "drive", "earlyExitRange", "isPin", "shootLevel",
                     "liftOnWay", "smoothMotion", "timeout"],
 }
 # goToPin's three on/off options, shown together in one box in the window (ticked = on)
@@ -2287,6 +2289,15 @@ def save_pin_sensor(fitted):
     _save_robot_setting("pinSensor", bool(fitted))
 
 
+def load_save_log():
+    """Whether the robot records its runs and sends the log back. It does unless told otherwise."""
+    return _robot_settings().get("saveLog") is not False
+
+
+def save_save_log(on):
+    _save_robot_setting("saveLog", bool(on))
+
+
 PLAN_CTX["claw"] = load_claw_side()
 PLAN_CTX["pinSensor"] = load_pin_sensor()
 
@@ -2687,75 +2698,240 @@ def _curve_to_goal(seq, pose, goal, ctx, forwards, first=0, pins=(), leads=CURVE
     return best
 
 
-DRAWN_REACH = (0.45, 0.35, 0.55, 0.25, 0.7)   # how far the line runs straight into the goal (x distance)
-DRAWN_SPACING = (9.0, 12.0, 7.0)              # inches between its points
-DRAWN_TURN_FIRST_DEG = 60.0                   # further off than this, it turns before it drives
-DRAWN_AIM_DEG = 5.0                           # arriving further off the goal than this, it turns to it
-DRAWN_MIN_SPEED = 40
+POINT_REACH = (0.3, 0.45, 0.6, 0.75, 0.9, 1.1)   # how far the line runs straight in (x distance)
+POINT_SPEEDS = (60, 40)                          # minSpeed through the points: the faster is tried too
+POINT_LEAD_IN = (None, 5.0)                      # an extra point this far short, to straighten up
+POINT_BACK_EXTRA = (0.0, 3.0, 6.0)               # a leg that starts by reversing: this much further
+POINT_BACK_ACROSS = (0.0, 3.0, -3.0)             # ...and this far to one side
+POINT_OFF_IN = 1.5                               # how far off the spot it may arrive
+ARC_OUT = (0.15, 0.3, 0.45)                      # arcs: how far it keeps its heading (x distance)
+ARC_IN = (0.2, 0.35, 0.5, 0.7)                   # ...and how straight it comes in at the end
+ARC_SPACING = (6.0, 8.0, 11.0)                   # inches between the points along an arc
+ARC_SQUARE_DEG = 25.0                            # arriving this far off, one short turn squares it
+HOOK_RATIO = 1.6                                 # a way this much longer than the shortest is a hook
+POINT_AIM_DEG = 5.0                              # ...and how far off the wanted heading
+_points_cache = {}
 
 
-def _drawn_way_in(pose, pre, stand, goal, ctx, forwards, exit_range):
-    """The way to `stand` as a drawn path drives it: moveToPoints along a curve that leaves along the
-    robot's heading and comes in along the line from `pre`, each but the last handing over early.
-    The first of the shapes the simulator says arrives accurately, or None."""
-    x0, y0, heading = pose
-    far = math.dist((x0, y0), stand)
-    axis = math.dist(pre, stand)
-    if far < 6.0 or axis < 0.5:
-        return None
-    ux, uy = (pre[0] - stand[0]) / axis, (pre[1] - stand[1]) / axis   # from the stand, back out
-    lead = heading if forwards else (heading + 180.0) % 360.0
-    for reach in DRAWN_REACH:
-        c2 = (stand[0] + ux * far * reach, stand[1] + uy * far * reach)
-        aim = heading_to(x0, y0, c2[0], c2[1])
-        turn_first = abs(angle_err(aim, lead)) > DRAWN_TURN_FIRST_DEG
-        out_deg = math.radians(aim if turn_first else lead)
-        c1 = (x0 + math.sin(out_deg) * far * 0.3, y0 + math.cos(out_deg) * far * 0.3)
+def points_only_way(pose, stand, want, ctx, forwards, goal, exit_range, via=(), back=None,
+                    top=127.0, limit=None):
+    """The fastest way from `pose` to `stand`, ending on heading `want`, made of moveToPoints alone,
+    every one but the last handing over early. `via`: points it must pass first (round goals).
+    `back`: None, or the least it must reverse straight off before anything else. `limit`: the most
+    harm (see _harm) allowed. None when the simulator finds no such way."""
+    key = repr((tuple(round(v, 1) for v in pose), tuple(stand), round(want, 1), forwards, goal,
+                exit_range, tuple(via), back, top, limit, sorted(ctx.items()), GOALS))
+    if key in _points_cache:
+        return copy.deepcopy(_points_cache[key])
+    x0, y0 = via[-1] if via else (pose[0], pose[1])
+    facing = want if forwards else (want + 180.0) % 360.0        # the way it travels as it arrives
+    ux, uy = -math.sin(math.radians(facing)), -math.cos(math.radians(facing))   # stand -> back out
+    h = math.radians(pose[2])
+    reach_cap = max(8.0, min(40.0, math.dist((x0, y0), stand)))
+    clamp = lambda v: max(-FIELD_LIMIT, min(FIELD_LIMIT, v))
 
-        def at(t):
-            a, b, c, e = (1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3
-            return (a * x0 + b * c1[0] + c * c2[0] + e * stand[0],
-                    a * y0 + b * c1[1] + c * c2[1] + e * stand[1])
+    def move(p, ahead, speed=0, early=0.0):
+        return [new_block("moveToPoint", x=round(clamp(p[0]), 1), y=round(clamp(p[1]), 1),
+                          forwards=ahead, maxSpeed=top, minSpeed=min(speed, top),
+                          earlyExitRange=early, timeout=6000),
+                new_block("waitUntilDone")]
 
-        fine = [at(i / 60.0) for i in range(61)]
-        length = sum(math.dist(fine[i], fine[i + 1]) for i in range(60))
-        for spacing in DRAWN_SPACING:
-            count = max(2, int(round(length / spacing)))
-            seq = []
-            if turn_first:
-                want = aim if forwards else (aim + 180.0) % 360.0
-                seq += [new_block("turnToHeading", theta=round(want, 2), minSpeed=SMOOTH_TURN[0],
-                                  earlyExitRange=SMOOTH_TURN[1]), new_block("waitUntilDone")]
-            walked, n = 0.0, 1
-            points = []
-            for i in range(60):
-                walked += math.dist(fine[i], fine[i + 1])
-                if n < count and walked >= length * n / count:
-                    points.append(fine[i + 1])
-                    n += 1
-            # one that close to the end would be handed over before it was steered to
-            points = [q for q in points if math.dist(q, stand) > exit_range + 2.0]
-            if not points:
-                continue
-            for q in points:
-                seq += [new_block("moveToPoint", x=round(q[0], 1), y=round(q[1], 1), forwards=forwards,
-                                  minSpeed=DRAWN_MIN_SPEED, earlyExitRange=exit_range),
-                        new_block("waitUntilDone")]
-            seq += [new_block("moveToPoint", x=round(stand[0], 1), y=round(stand[1], 1),
-                              forwards=forwards), new_block("waitUntilDone")]
-            end = simulate(seq, pose)[-1][0]
-            face = heading_to(end[0], end[1], goal[0], goal[1], forwards)
-            if abs(angle_err(face, end[2])) > DRAWN_AIM_DEG:
-                seq += [new_block("turnToPoint", x=goal[0], y=goal[1], forwards=forwards),
-                        new_block("waitUntilDone")]
-                end = simulate(seq, pose)[-1][0]
-                face = heading_to(end[0], end[1], goal[0], goal[1], forwards)
-            if math.dist(end[:2], stand) <= BLEND_MAX_OFF_IN \
-                    and abs(angle_err(face, end[2])) <= DRAWN_AIM_DEG:
-                yield seq
+    starts = [None]
+    if back is not None:
+        sign = -1.0 if forwards else 1.0            # reverse of the way the leg then drives
+        starts = []
+        for extra in POINT_BACK_EXTRA:
+            for across in POINT_BACK_ACROSS:
+                far = back + extra
+                starts.append((pose[0] + sign * math.sin(h) * far + math.cos(h) * across,
+                               pose[1] + sign * math.cos(h) * far - math.sin(h) * across))
+    found = []
+    for start in starts:
+        if start is not None:
+            x0, y0 = via[-1] if via else start
+            reach_cap = max(8.0, min(40.0, math.dist((x0, y0), stand)))
+        for reach in POINT_REACH:
+            mid = (stand[0] + ux * reach_cap * reach, stand[1] + uy * reach_cap * reach)
+            for lead_in in POINT_LEAD_IN:
+                for speed in POINT_SPEEDS:
+                    seq = []
+                    if start is not None:
+                        seq += move(start, not forwards, speed, exit_range)
+                    for p in via:
+                        seq += move(p, forwards, speed, exit_range)
+                    seq += move(mid, forwards, speed, exit_range)
+                    if lead_in:
+                        seq += move((stand[0] + ux * lead_in, stand[1] + uy * lead_in), forwards,
+                                    speed, 3.0)
+                    seq += move(stand, forwards)
+                    times = []
+                    end = simulate(seq, pose, times=times)[-1][0]
+                    off = math.dist(end[:2], stand)
+                    aim = abs(angle_err(want, end[2]))
+                    if off <= POINT_OFF_IN and aim <= POINT_AIM_DEG:
+                        found.append((sum(times), aim, off, len(found), seq))
+        # a smooth arc: leave along the heading the robot has, come in along the wanted one
+        x1, y1 = via[-1] if via else (start if start is not None else (pose[0], pose[1]))
+        travel = math.radians(pose[2] if forwards else pose[2] + 180.0)
+        far = math.dist((x1, y1), stand)
+        if far < 6.0:
+            continue
+        for out in ARC_OUT:
+            c1 = (x1 + math.sin(travel) * far * out, y1 + math.cos(travel) * far * out)
+            for inn in ARC_IN:
+                c2 = (stand[0] + ux * far * inn, stand[1] + uy * far * inn)
+
+                def at(t):
+                    a, b, c, e = (1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3
+                    return (a * x1 + b * c1[0] + c * c2[0] + e * stand[0],
+                            a * y1 + b * c1[1] + c * c2[1] + e * stand[1])
+
+                fine = [at(i / 80.0) for i in range(81)]
+                if any(abs(q[0]) > FIELD_LIMIT or abs(q[1]) > FIELD_LIMIT for q in fine):
+                    continue
+                steps = [math.dist(fine[i], fine[i + 1]) for i in range(80)]
+                length = sum(steps)
+                for spacing in ARC_SPACING:
+                    count = max(2, int(round(length / spacing)))
+                    points, walked, n = [], 0.0, 1
+                    for i in range(80):
+                        walked += steps[i]
+                        if n < count and walked >= length * n / count:
+                            points.append(fine[i + 1])
+                            n += 1
+                    points = [q for q in points if math.dist(q, stand) > exit_range + 1.0
+                              and math.dist(q, (x1, y1)) > 3.0]
+                    for speed in POINT_SPEEDS:
+                        seq = []
+                        if start is not None:
+                            seq += move(start, not forwards, speed, exit_range)
+                        for q in list(via) + points:
+                            seq += move(q, forwards, speed, exit_range)
+                        seq += move(stand, forwards)
+                        times = []
+                        end = simulate(seq, pose, times=times)[-1][0]
+                        if math.dist(end[:2], stand) > POINT_OFF_IN:
+                            continue
+                        aim = abs(angle_err(want, end[2]))
+                        if aim > ARC_SQUARE_DEG:
+                            continue
+                        if aim > POINT_AIM_DEG:         # nearly there: one short turn squares it up
+                            seq += [new_block("turnToHeading", theta=round(want % 360.0, 2),
+                                              timeout=6000), new_block("waitUntilDone")]
+                            times = []
+                            end = simulate(seq, pose, times=times)[-1][0]
+                            if math.dist(end[:2], stand) > POINT_OFF_IN \
+                                    or abs(angle_err(want, end[2])) > POINT_AIM_DEG:
+                                continue
+                        found.append((sum(times), abs(angle_err(want, end[2])),
+                                      math.dist(end[:2], stand), len(found), seq))
+
+    def driven(seq):            # how far the robot's centre travels
+        total = 0.0
+        for _p, shape in simulate(seq, pose):
+            if shape and shape[0] == "trace" and len(shape[1]) > 1:
+                total += sum(math.dist(shape[1][i], shape[1][i + 1]) for i in range(len(shape[1]) - 1))
+        return total
+
+    best = None
+    shortest = None
+    for *_score, seq in sorted(found):          # the fastest that touches nothing it shouldn't
+        if limit is not None and _harm(seq, pose, ctx, (goal,)) > limit:
+            continue
+        length = driven(seq)
+        if shortest is None:
+            shortest = min(driven(s[-1]) for s in found)
+        if length > shortest * HOOK_RATIO + 4.0:     # a loop round, while a tighter way exists
+            continue
+        best = seq
+        break
+    if len(_points_cache) > 300:
+        _points_cache.clear()
+    _points_cache[key] = copy.deepcopy(best)
+    return best
+
+
+def _auto_times(seq, pose, ctx):
+    if ctx.get("auto", True):
+        p = tuple(pose)
+        for sub in seq:
+            if sub["kind"] in TIMED_KINDS:
+                sub["timeout"] = auto_timeout_ms(sub, p)
+            p = simulate([sub], p)[0][0]
+
+
+def _own_timeouts(seq, b):
+    """The block's own limits on its drives (0 = automatic): matchTimeout for each drive to the
+    matchload, goalTimeout for each from there (or from the start, for a Shoot at goal) to the shot.
+    The short drive backing off the goal after a shot stays automatic."""
+    to_match, to_goal = int(b.get("matchTimeout", 0) or 0), int(b.get("goalTimeout", 0) or 0)
+    picks = [i for i, s in enumerate(seq) if s["kind"] == "pinPickup"]
+    shot = next((i for i, s in enumerate(seq) if s["kind"] == "shootToGoal"), len(seq))
+    for i, s in enumerate(seq):
+        if s["kind"] not in MOTIONS or i > shot:
+            continue
+        limit = to_match if picks and i < picks[0] else to_goal
+        if limit > 0:
+            s["timeout"] = limit
+    return seq
+
+
+def _matchload_points_only(seq, b, pose, ctx, goal):
+    """Go to matchload with each leg's moves replaced by moveToPoints alone (see points_only_way):
+    in to the matchload, and from it back and round to the goal. What happens on the way (the lift,
+    the waits) stays where it was. A leg with no such way keeps the moves it had."""
+    if b.get("getPinFromIntake") or b.get("avoidPins") or ctx.get("quick") \
+            or not b.get("smoothMotion", True):
+        return seq
+    exit_range = float(ctx["exit"])
+    sx, sy, square, _into = matchload_pose(b, ctx)
+    front = matchload_end(b, ctx) == "front"
+    end = claw_end(ctx)
+    standoff = shoot_standoff(b, ctx["size"], ctx.get(end, ctx["size"][0] / 2.0))
+    stand = shoot_points(goal, b["goalSide"], standoff, goal_clearance(*ctx["size"]),
+                         toward=(sx, sy))[1]
+    shoots_forwards = end == "front"
+    caps = (speed_cap(b.get("matchSpeed", 127)), speed_cap(b.get("goalSpeed", 127)))
+    out = list(seq)
+    for leg in (1, 0):              # the goal leg first, so the first leg's places don't move
+        pick = next(i for i, s in enumerate(out) if s["kind"] == "pinPickup")
+        shot = next(i for i, s in enumerate(out) if s["kind"] == "shootToGoal")
+        lo, hi = (0, pick) if leg == 0 else (pick + 1, shot)
+        moving = [i for i in range(lo, hi) if out[i]["kind"] in MOTIONS]
+        if not moving:
+            continue
+        first, last = moving[0], moving[-1] + 1
+        if last < hi and out[last]["kind"] == "waitUntilDone":
+            last += 1
+        at = simulate(out[:first], pose)[-1][0] if first else tuple(pose)
+        old = out[first:last]
+        others = [s for s in old if s["kind"] not in MOTIONS and s["kind"] != "waitUntilDone"]
+        old_end = simulate(old, at)[-1][0]
+        limit = _harm(old, at, ctx, (goal,)) + 0.05 if ctx.get("avoid") else None
+        top = min(caps[leg], max(1.0, min(127.0, float(b["maxSpeed"]))))
+        if leg == 0:
+            way = None
+            for back in (None, 0.0):
+                way = way or points_only_way(at, (sx, sy), square, ctx, front, goal, exit_range,
+                                             back=back, top=top, limit=limit)
+        else:
+            want = heading_to(stand[0], stand[1], goal[0], goal[1], shoots_forwards)
+            # off the matchload it reverses straight out first, as far as the block's backupIn
+            way = points_only_way(at, stand, want, ctx, shoots_forwards, goal, exit_range,
+                                  back=max(5.0, float(b["backupIn"]) - 2.0), top=top, limit=limit)
+        if way is None or math.dist(simulate(way, at)[-1][0][:2], old_end[:2]) > 4.0:
+            continue
+        _auto_times(way, at, ctx)
+        out[first:last] = way[:-2] + others + way[-2:]
+    return out
 
 
 def shoot_blocks(b, pose, ctx=None):
+    """_shoot_moves, with the block's own drive timeout on it."""
+    return _own_timeouts(_shoot_moves(b, pose, ctx), b)
+
+
+def _shoot_moves(b, pose, ctx=None):
     """The ordinary blocks a Shoot at goal block `b` stands for when the robot starts it from
     `pose`: round the other goals (SMOOTH drives through those points, STRAIGHT aims down each
     leg first), out to the point on the chosen side, face the goal, drive in straight, face it
@@ -2821,12 +2997,12 @@ def shoot_blocks(b, pose, ctx=None):
     drawn = None
     if not curves and bool(b.get("blend", b.get("smoothMotion", True))) and not (wps and avoid) \
             and not ctx.get("quick"):
-        limit = _harm(seq, pose, ctx, (goal,)) + 0.05       # no nearer anything than the plain way
-        for way in _drawn_way_in(pose, pre, stand, goal, ctx, forwards,
-                                 float(b.get("earlyExitRange", ctx["exit"]))):
-            if not avoid or _harm(way, pose, ctx, (goal,)) <= limit:
-                drawn = seq = way
-                break
+        limit = _harm(seq, pose, ctx, (goal,)) + 0.05 if avoid else None   # no nearer anything
+        drawn = points_only_way(pose, stand, heading_to(stand[0], stand[1], goal[0], goal[1], forwards),
+                                ctx, forwards, goal, float(b.get("earlyExitRange", ctx["exit"])) or 6.0,
+                                limit=limit)
+        if drawn is not None:
+            seq = drawn
     if wps and avoid:       # rolling through the points cuts their corners: only if that's clean
         harm = _harm(seq, pose, ctx, (goal,))
         if harm > 0:
@@ -3067,7 +3243,8 @@ def _smooth_round_pins(seq, pose, pins, ctx, square, low, top, held=()):
                           minSpeed=min(low, cap), timeout=8000)
         attempt(best[:i - 2] + [line, best[i - 1], curve] + best[i + 3:])
 
-    curve_in()
+    if ctx.get("goalCurves", True):
+        curve_in()
     i = 0
     while i < len(best):
         s = best[i]
@@ -3205,6 +3382,13 @@ def _slow_back_off(part, pose, ctx, cap):
 
 
 def _plan_matchload(b, pose, ctx, then):
+    seq = _plan_matchload_moves(b, pose, ctx, then)
+    if not ctx.get("goalCurves", True):
+        seq = _matchload_points_only(seq, b, pose, ctx, (float(b["goalX"]), float(b["goalY"])))
+    return _own_timeouts(seq, b)
+
+
+def _plan_matchload_moves(b, pose, ctx, then):
     """The blocks Go to matchload `b` stands for (see _matchload_moves). The flowing version is
     used where its body stays off the walls and the other goals; where it doesn't, the robot
     keeps to the planned lines instead, stopping to turn, if that is cleaner."""
@@ -3401,7 +3585,21 @@ def _matchload_moves(b, pose, ctx=None, then=None, careful=False):
         frm = pose_after(seq[:-2])
         leg = heading_to(frm[0], frm[1], line_up[0], line_up[1], approach)
         curve = abs(angle_err(square, leg)) <= SMOOTH_CURVE_MAX_DEG
-    if curve:
+    rolled = None
+    if curve and not ctx.get("goalCurves", True):
+        # moveToPoints only: roll through the line-up point and drive on in, if that still arrives
+        # on the spot and square to the wall
+        trial = copy.deepcopy(seq)
+        trial[-2].update(minSpeed=max(low, min(SMOOTH_LINE_UP[0], top)),
+                         earlyExitRange=SMOOTH_LINE_UP[1])
+        trial += drive(spot, approach)
+        end = pose_after(trial)
+        if math.dist(end[:2], spot) <= BLEND_MAX_OFF_IN and abs(angle_err(square, end[2])) <= POINT_AIM_DEG:
+            rolled = trial
+        curve = False
+    if rolled is not None:
+        seq = rolled
+    elif curve:
         seq[-2].update(minSpeed=max(low, min(SMOOTH_LINE_UP[0], top)),
                        earlyExitRange=SMOOTH_LINE_UP[1])
         seq += [new_block("moveToPose", x=round(sx, 1), y=round(sy, 1), theta=round(square, 2),
