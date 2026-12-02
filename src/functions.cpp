@@ -22,7 +22,132 @@ float wrap180(float a) {
   if (a < 0) a += 360.0f;
   return a - 180.0f;
 }
+
+// ── swing turns ──
+// The planned turn rate falls off as sqrt(2 * SWING_DECEL * degrees left), so at every moment the robot can
+// still stop by the target; a rate loop holds it to that plan (the IMU heading, measured over ~30 ms).
+// tools/planner_core.py (sim_swing) simulates exactly this: keep the two in step.
+constexpr float SWING_FULL_RATE = 400;  // deg/s a swing makes at power 127 (450 rpm 3.25" wheel, 10.74" track)
+constexpr float SWING_DECEL = 1000;     // deg/s^2 it plans to slow at. Overshoots: lower it. Slow: raise it
+constexpr float SWING_K_RATE = 0.6f;    // power per deg/s it is off the planned rate
+constexpr float SWING_LOOKAHEAD = 0.08f; // s: the drive lags, so it plans from where the heading will be by then
+constexpr float SWING_K_STATIC = 12;    // power that gets one side moving (pushes through the last degrees)
+constexpr float SWING_DONE_DEG = 1.0f;  // settled: this close ...
+constexpr float SWING_DONE_RATE = 15;   // ... turning slower than this (deg/s) ...
+constexpr uint32_t SWING_DONE_MS = 60;  // ... for this long
+constexpr float SWING_NEAR_DEG = 20;    // a forced CW/CCW direction only counts until this close
+
+// target(pose) gives the heading to swing to (it moves with the robot for swingToPoint).
+template <class Target>
+bool swingCore(Target target, lemlib::DriveSide lockedSide, int timeoutMs, lemlib::AngularDirection direction,
+               float maxSpeed, float minSpeed, float earlyExit, bool (*cancelled)(), const char *what) {
+  chassis.waitUntilDone(); // never fight a LemLib motion still running
+  if (timeoutMs <= 0 || (cancelled && cancelled())) return false;
+  pros::MotorGroup &held = lockedSide == lemlib::DriveSide::LEFT ? chassisLeft : chassisRight;
+  pros::MotorGroup &free = lockedSide == lemlib::DriveSide::LEFT ? chassisRight : chassisLeft;
+  const auto heldMode = held.get_brake_mode(0), freeMode = free.get_brake_mode(0);
+  held.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  held.brake();
+
+  maxSpeed = std::clamp(std::fabs(maxSpeed), 1.0f, 127.0f);
+  minSpeed = std::clamp(std::fabs(minSpeed), 0.0f, maxSpeed);
+  const bool chained = minSpeed > 0;
+  const float maxRate = SWING_FULL_RATE * maxSpeed / 127, minRate = SWING_FULL_RATE * minSpeed / 127;
+  const float kV = 127 / SWING_FULL_RATE;
+
+  auto errorTo = [&](const lemlib::Pose &p, bool near) {
+    float e = wrap180(target(p) - p.theta);
+    if (!near && direction == lemlib::AngularDirection::CW_CLOCKWISE && e < 0) e += 360;
+    if (!near && direction == lemlib::AngularDirection::CCW_COUNTERCLOCKWISE && e > 0) e -= 360;
+    return e;
+  };
+
+  const uint32_t start = pros::millis();
+  constexpr int HISTORY = 4; // heading samples, 10 ms apart: the rate is taken over ~30 ms
+  float hist[HISTORY];
+  uint32_t histAt[HISTORY];
+  const float firstHeading = chassis.getPose().theta;
+  for (int i = 0; i < HISTORY; i++) hist[i] = firstHeading, histAt[i] = start - (HISTORY - 1 - i) * 10;
+  bool near = direction == lemlib::AngularDirection::AUTO;
+  float startErr = 0, worstPast = 0, err = 0;
+  uint32_t settledSince = 0;
+  bool settled = false, ok = false;
+  for (int loop = 0;; loop++) {
+    const uint32_t now = pros::millis();
+    const lemlib::Pose p = chassis.getPose();
+    if (!near && std::fabs(wrap180(target(p) - p.theta)) < SWING_NEAR_DEG) near = true;
+    err = errorTo(p, near);
+    if (loop == 0) startErr = err;
+    if (startErr != 0 && (err > 0) != (startErr > 0)) worstPast = std::max(worstPast, std::fabs(err));
+
+    for (int i = 0; i + 1 < HISTORY; i++) hist[i] = hist[i + 1], histAt[i] = histAt[i + 1];
+    hist[HISTORY - 1] = p.theta, histAt[HISTORY - 1] = now;
+    const float span = std::max<uint32_t>(1, now - histAt[0]) / 1000.0f;
+    const float rate = wrap180(hist[HISTORY - 1] - hist[0]) / span; // deg/s, clockwise +
+
+    if (cancelled && cancelled()) break;
+    if (int(now - start) >= timeoutMs) break;
+    if (chained && (std::fabs(err) < earlyExit || (err > 0) != (startErr > 0))) { ok = true; break; }
+    if (!chained) {
+      if (std::fabs(err) < SWING_DONE_DEG && std::fabs(rate) < SWING_DONE_RATE) {
+        if (!settled) settledSince = now;
+        settled = true;
+        if (now - settledSince >= SWING_DONE_MS) { ok = true; break; }
+      } else {
+        settled = false;
+      }
+    }
+
+    // the planned rate: as fast as allowed, but never faster than it can still stop from
+    const float coming = std::max(0.0f, std::copysign(1.0f, err) * rate * SWING_LOOKAHEAD); // deg still to come
+    const float left = std::max(0.0f, std::fabs(err) - 0.25f - coming);
+    float want = std::min(maxRate, std::sqrt(2 * SWING_DECEL * left));
+    if (chained) want = std::max(want, minRate);
+    want = std::copysign(want, err);
+    float power = kV * want + SWING_K_RATE * (want - rate);
+    if (std::fabs(err) > SWING_DONE_DEG * 0.5f) power += std::copysign(SWING_K_STATIC, err);
+    power = std::clamp(power, -maxSpeed, maxSpeed);
+    // turning clockwise (+) = left side forwards / right side backwards
+    held.brake();
+    free.move(int(lockedSide == lemlib::DriveSide::LEFT ? -power : power));
+    pros::delay(10);
+  }
+
+  if (chained) {
+    free.move(0); // like LemLib: the next motion takes over the speed
+  } else {
+    free.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+    free.brake();
+    pros::delay(60); // hold both sides still a moment so it does not drift off the heading
+  }
+  held.set_brake_mode_all(heldMode);
+  free.set_brake_mode_all(freeMode);
+  held.move(0);
+  free.move(0);
+  runlog::event("%s %s: %.1f deg off, went %.1f past, %d ms", what, ok ? "done" : "timed out", err, worstPast,
+                int(pros::millis() - start));
+  return ok;
+}
 } // namespace
+
+bool swingToHeading(float theta, lemlib::DriveSide lockedSide, int timeoutMs, lemlib::SwingToHeadingParams params,
+                    bool (*cancelled)()) {
+  return swingCore([theta](const lemlib::Pose &) { return theta; }, lockedSide, timeoutMs, params.direction,
+                   params.maxSpeed, params.minSpeed, params.earlyExitRange, cancelled, "swing");
+}
+
+bool swingToPoint(float x, float y, lemlib::DriveSide lockedSide, int timeoutMs, lemlib::SwingToPointParams params,
+                  bool (*cancelled)()) {
+  const bool forwards = params.forwards;
+  // the heading to the point is worked out again every loop: a swing moves the robot's centre
+  return swingCore(
+      [=](const lemlib::Pose &p) {
+        if (std::hypot(x - p.x, y - p.y) < 0.5f) return p.theta; // on the point: nothing to face
+        return std::atan2(x - p.x, y - p.y) * 57.2957795f + (forwards ? 0.0f : 180.0f);
+      },
+      lockedSide, timeoutMs, params.direction, params.maxSpeed, params.minSpeed, params.earlyExitRange, cancelled,
+      "swing to point");
+}
 
 // goToPin, with the claw sensor (VL53L0X) driving the last few inches:
 //   1. turn to face the pin (odometry), then drive at it (odometry), watching the sensor.
@@ -45,7 +170,8 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
   // claw reads just above MAX_MM, so a reading has to hold for PIN_CONFIRM_MS before it counts.
   constexpr uint32_t CLAW_OPEN_SETTLE_MS = 250;
   constexpr uint32_t PIN_CONFIRM_MS = 40;      // ~2 frames at the ESP32's 50 Hz
-  constexpr int LOCK_MM = 250;                 // lock on from this close (calibrated mm, ~10 in)
+  constexpr int LOCK_MM = 120;                 // lock on from this close (calibrated mm, ~4.7 in)
+  constexpr int SLOW_MM = 120;                 // anything this close (and past the grab zone) slows the drive down
   constexpr float LOCK_MATCH_IN = 4.0f;        // sensor and odometry must agree this well on the distance
   constexpr float LOCK_BEARING_DEG = 20.0f;    // and the robot must point this close to the pin
   constexpr uint32_t LOCK_CONFIRM_MS = 60;     // ~3 frames
@@ -75,6 +201,9 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
   const float ux = std::sin(heading / degrees), uy = std::cos(heading / degrees);
   const float offset = forwards ? std::max(0.0f, reach) : 0;
   const float endX = x - ux * offset, endY = y - uy * offset;
+  // A forward drive that stops `reach` short of the pin steers at the pin itself all the way (approach below).
+  // With no reach the pin is the stop point, and the way to a point you are on is undefined: LemLib then.
+  const bool steered = forwards && !usePose && !wallPin && offset >= 2.0f;
   const int speed = std::clamp(maxSpeed, 1, 127);
   const int slow = std::clamp(int(decelSpeed), 1, speed);
   const int lockSpeed = std::clamp(slow, 30, 60);
@@ -90,8 +219,9 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
   };
 
   enum class Watch { None, Approach, Locked };
-  enum class Stop { Done, Grabbed, Lock, Stall, Out };
+  enum class Stop { Done, Grabbed, Lock, Stall, Slow, Out };
   bool detected = false;
+  bool slowed = false; // already slowed down for something close ahead
   int lockMm = 0;
   // Waits out the running motion, watching the sensor as `watch` says. Cancels the motion on any stop.
   auto waitMotion = [&](Watch watch) -> Stop {
@@ -119,6 +249,11 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
           if (lockSeen && now - lockSince >= LOCK_CONFIRM_MS) {
             lockMm = mm;
             why = Stop::Lock;
+            stop = true;
+          } else if (!slowed && mm > ClawAutoGrab::MAX_MM && mm <= SLOW_MM) {
+            // Something within SLOW_MM, past the grab zone, that odometry does not place at the pin (so no
+            // lock-on): still slow down for it. One reading is enough -- slowing for noise costs nothing.
+            why = Stop::Slow;
             stop = true;
           }
         } else if (watch == Watch::Locked) {
@@ -164,6 +299,7 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
     if (stopped() || remaining() == 0) return Stop::Out;
     const auto p = chassis.getPose();
     const float ahead = lockMm / 25.4f + 3.0f;
+    slowed = true;
     runlog::event("pin locked on %d mm ahead", lockMm);
     chassis.moveToPoint(p.x + std::sin(p.theta / degrees) * ahead, p.y + std::cos(p.theta / degrees) * ahead,
                         remaining(), {.forwards = true, .maxSpeed = float(lockSpeed)}, true);
@@ -186,20 +322,135 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
     return waitMotion(Watch::None) != Stop::Out;
   };
 
+  // ── The approach: its own steering, aimed at the pin itself, all the way in ──
+  // LemLib's moveToPoint stops steering in its last 7.5 in (and lifts its speed limit to at least 60 there), and
+  // the lock-on drove "straight ahead" on whatever heading it had (up to 20 deg off the pin): the robot drifted off
+  // the line in the last inches, the claw closed there, and only the next move steered back. This steers at the
+  // pin every 10 ms until it stops. The pin is `offset` (reach) past the stop point, so the way to it never
+  // becomes undefined. Speed falls with the distance left (planning the stop from where the drive's lag will carry
+  // it), and drops to lockSpeed once the sensor sees something within SLOW_MM. When the sensor sees the pin ahead
+  // and odometry stops short of it, it keeps creeping on (up to EXTEND_IN) until the pin is in the claw.
+  // Tuned on the planner's robot model (tools/planner_core.py Robot), with one drive side up to 12% weaker.
+  constexpr float AP_TURN_KP = 4.0f;    // turn power per degree off the pin
+  constexpr float AP_TURN_KD = 16.0f;   // ... per degree the error changed in a loop (damping)
+  constexpr float AP_TURN_MAX = 80.0f;
+  constexpr float AP_LAT_K = 9.0f;      // drive power per inch left
+  constexpr float AP_MIN = 14.0f;       // drive power that still moves it
+  constexpr float AP_SLEW = 12.0f;      // power it may gain per loop (no wheelie, no slip)
+  constexpr float AP_LOOKAHEAD_S = 0.08f; // the drive's lag: it plans the stop from where it will be by then
+  constexpr float AP_DONE_IN = 0.3f;
+  constexpr float AP_TURN_FIRST_DEG = 35.0f; // further off than this: turn on the spot before driving on
+  constexpr float EXTEND_IN = 3.0f;
+  constexpr uint32_t AP_STALL_MS = 400;
+  constexpr float AP_STALL_IN = 0.3f;
+  auto brakeHere = [] {
+    const auto lm = chassisLeft.get_brake_mode(0), rm = chassisRight.get_brake_mode(0);
+    chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+    chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+    chassisLeft.brake();
+    chassisRight.brake();
+    pros::delay(80);
+    chassisLeft.set_brake_mode_all(lm);
+    chassisRight.set_brake_mode_all(rm);
+    chassisLeft.move(0);
+    chassisRight.move(0);
+  };
+  bool apLogged = false;
+  auto approach = [&](int cap) -> Stop {
+    if (detected) return Stop::Grabbed;
+    chassis.waitUntilDone();
+    bool zone = false;
+    uint32_t zoneSince = 0;
+    float out = 0, prevErr = 0, prevGo = -1, vel = 0;
+    bool first = true;
+    auto progress = chassis.getPose();
+    uint32_t progressAt = pros::millis(), last = pros::millis();
+    Stop why = Stop::Done;
+    while (true) {
+      const uint32_t now = pros::millis();
+      if (stopped() || remaining() == 0) { why = Stop::Out; break; }
+      const auto p = chassis.getPose();
+      const float dPin = std::hypot(x - p.x, y - p.y);
+      float go = dPin - offset;
+      const float err = wrap180(std::atan2(x - p.x, y - p.y) * degrees - p.theta);
+      // (not while turning on the spot: the beam sweeps across other pins then)
+      if (sensing && now - began >= CLAW_OPEN_SETTLE_MS && std::fabs(err) < AP_TURN_FIRST_DEG) {
+        const int mm = distanceReadRawMm(0);
+        const bool inClaw = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
+        if (inClaw && !zone) zoneSince = now;
+        zone = inClaw;
+        if (zone && now - zoneSince >= PIN_CONFIRM_MS) { detected = true; why = Stop::Grabbed; break; }
+        if (mm > ClawAutoGrab::MAX_MM && mm <= SLOW_MM) {
+          if (!slowed) runlog::event("pin slowing down: sensor reads %d mm", mm);
+          slowed = true;
+          // the pin is ahead (odometry agrees it is the pin) but odometry would stop short: creep on to it
+          if (std::fabs(err) <= LOCK_BEARING_DEG && std::fabs(mm / 25.4f - go) <= LOCK_MATCH_IN)
+            go = std::max(go, std::min(go + EXTEND_IN, (mm - ClawAutoGrab::MAX_MM / 2.0f) / 25.4f));
+        }
+      }
+      // speed toward the pin (in/s), smoothed, for the look-ahead
+      const float dt = std::max<uint32_t>(1, now - last) / 1000.0f;
+      if (prevGo >= 0) vel = 0.5f * vel + 0.5f * (prevGo - go) / dt;
+      prevGo = go;
+      last = now;
+      const float goAhead = go - std::max(0.0f, vel) * AP_LOOKAHEAD_S;
+      if (goAhead <= AP_DONE_IN) break;
+      // no progress for AP_STALL_MS while pushing: blocked (or pushing the pin away)
+      if (std::hypot(p.x - progress.x, p.y - progress.y) > AP_STALL_IN || std::fabs(err) > 10) {
+        progress = p;
+        progressAt = now;
+      } else if (now - progressAt >= AP_STALL_MS) {
+        why = Stop::Stall;
+        break;
+      }
+      const float top = float(slowed ? std::min(cap, lockSpeed) : cap);
+      float want = std::min(top, AP_LAT_K * goAhead + AP_MIN);
+      want = std::min(want, out + AP_SLEW);
+      out = want;
+      const float throttle = std::fabs(err) < AP_TURN_FIRST_DEG ? want * std::cos(err / degrees) : 0.0f;
+      const float turn = std::clamp(AP_TURN_KP * err + (first ? 0.0f : AP_TURN_KD * (err - prevErr)), -AP_TURN_MAX,
+                                    AP_TURN_MAX);
+      prevErr = err;
+      first = false;
+      if (!apLogged && std::fabs(err) > 3.0f && go < 6.0f) {
+        apLogged = true;
+        runlog::event("pin steering %.1f deg back onto the pin, %.1f in out", err, go);
+      }
+      chassis.arcade(int(std::lround(throttle)), int(std::lround(turn)), true);
+      pros::delay(10);
+    }
+    brakeHere();
+    return why;
+  };
+
   Stop r = Stop::Done;
   if (distance > offset) {
     if (forwards && !usePose && offset > 0 && !wallPin) {
-      // Capped, and handed on within a few degrees: a turn that will not settle (against a pin or the wall)
-      // used to use up the whole timeout, leaving nothing for the drive.
-      const int turnMs = std::min(remaining(), std::max(500, remaining() * 45 / 100));
-      chassis.turnToHeading(heading, turnMs, {.minSpeed = 15, .earlyExitRange = 3}, true);
+      // The turn settles (LemLib ends it once within 1 deg for 100 ms) so the drive starts pointing at the pin
+      // and standing still: handing over early, a few degrees off and still turning, made the drive start in an
+      // arc and then swing back across the line. Capped so a turn that will not settle (against a pin or the
+      // wall) cannot use up the whole timeout and leave nothing for the drive.
+      const int turnMs = std::min(remaining(), std::max(700, remaining() * 35 / 100));
+      chassis.turnToHeading(heading, turnMs, {}, true);
       r = waitMotion(Watch::None);
+      const float off = wrap180(heading - chassis.getPose().theta);
+      if (std::fabs(off) > 1.5f) runlog::event("pin turn ended %.1f deg off the pin", off);
     }
-    // One forward motion, straight to the end point. (There used to be two: a full-speed leg to decelRange
-    // short of it, then a slow leg. Near the pin, the sensor's lock-on now does the slowing down.)
-    if (r == Stop::Done) r = drive(endX, endY, speed);
+    // One forward motion to the pin, steering at it all the way (the approach above). A moveToPose (usePose,
+    // wallPin) or a backward drive still goes through LemLib.
+    if (r == Stop::Done) r = steered ? approach(speed) : drive(endX, endY, speed);
   }
-  while (r == Stop::Lock || r == Stop::Stall) {
+  if (steered) {
+    // Stalled (blocked, or pushing the pin away): back off, face the pin, go again (slowly).
+    while (r == Stop::Stall && reaim()) r = approach(slow);
+  }
+  while (!steered && (r == Stop::Lock || r == Stop::Stall || r == Stop::Slow)) {
+    if (r == Stop::Slow) {
+      slowed = true;
+      runlog::event("pin slowing down: sensor reads %d mm or less", SLOW_MM);
+      r = drive(endX, endY, lockSpeed); // same target, slower; it can still lock on or grab from here
+      continue;
+    }
     if (r == Stop::Lock) r = straight();
     if (r == Stop::Stall) {
       if (!reaim()) break;
@@ -207,15 +458,62 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
     }
   }
 
+  // Get the claw onto the pin BEFORE closing it. The drive ends as soon as LemLib counts it as settled (within
+  // 3 in), and the timeout can end it sooner, so the robot often arrives a little off the line or short; the
+  // claw closed there and the correction only happened afterwards, in the next move. So: still not at the end
+  // point and no pin seen? Close the last gap (a short, slow drive), then square up to the pin, and only then
+  // close. It has its own small time budget, apart from the timeout. A gap over FINISH_MAX_IN is not a small
+  // error (blocked, wrong place): that is left to the checks below.
+  if (!detected && !stopped() && forwards && distance > offset) {
+    constexpr float FINISH_OK_IN = 0.75f, FINISH_MAX_IN = 6.0f, FINISH_AIM_DEG = 2.5f;
+    constexpr int FINISH_MS = 700;
+    auto settle = [&](int ms) { // waits for the motion started, up to ms, then stops it
+      const uint32_t until = pros::millis() + ms;
+      while (chassis.isInMotion() && !stopped() && pros::millis() < until) pros::delay(10);
+      if (chassis.isInMotion()) chassis.cancelMotion();
+    };
+    // (how far from where it should stop: `offset` short of the pin, on whatever line it came in on)
+    auto gapLeft = [&] { // > 0: short of the stop (it only drives forward onto the pin, never back)
+      const auto p = chassis.getPose();
+      return std::hypot(x - p.x, y - p.y) - offset;
+    };
+    if (offset >= 2.0f) {
+      // The approach steers at the pin; LemLib's moveToPoint would not, this close (it stops steering
+      // within 7.5 in), so a correction with it only drove along the error.
+      for (int pass = 0; pass < 2 && !stopped() && !detected; pass++) {
+        const float gap = gapLeft();
+        if (gap <= FINISH_OK_IN || gap > FINISH_MAX_IN) break;
+        runlog::event("pin correcting %.1f in before closing", gap);
+        approach(lockSpeed);
+      }
+    }
+    // Facing the pin itself (not the heading it set off on, which is off the pin once it is off that line).
+    const auto q = chassis.getPose();
+    const float aim = wrap180(std::atan2(x - q.x, y - q.y) * degrees - q.theta);
+    if (!stopped() && !detected && std::fabs(aim) > FINISH_AIM_DEG && std::fabs(aim) < 25.0f) {
+      runlog::event("pin correcting %.1f deg before closing", aim);
+      chassis.turnToPoint(x, y, FINISH_MS, {}, true);
+      settle(FINISH_MS);
+    }
+  }
+
   const auto end = chassis.getPose();
   if (detected)
     runlog::event("pin seen in the claw at (%.1f %.1f) %.1f in short of the end point", end.x, end.y,
                   std::hypot(endX - end.x, endY - end.y));
-  runlog::event("pin drive ended seen=%d", detected ? 1 : 0);
-  // Without a detection, only grab after arriving within the chassis settling band.
-  if (stopped() || (!detected && distance > offset &&
-      !(std::hypot(endX - end.x, endY - end.y) <= 3.0f))) {
-    if (!stopped()) runlog::event("pin missed: %.1f in from the end point", std::hypot(endX - end.x, endY - end.y));
+  // how far from the stop: `offset` short of the pin (the approach may come in on a slightly different line
+  // than the one planned from the start, and that is fine for the claw)
+  const float off = offset >= 2.0f ? std::fabs(std::hypot(x - end.x, y - end.y) - offset)
+                                   : std::hypot(endX - end.x, endY - end.y);
+  const float aimEnd = wrap180(std::atan2(x - end.x, y - end.y) * degrees - end.theta);
+  runlog::event("pin drive ended seen=%d %.1f in from the stop, %.1f deg off the pin", detected ? 1 : 0, off, aimEnd);
+  if (stopped()) return false;
+  // With the sensor watching and no pin seen, only grab after arriving within the chassis settling band.
+  // Without the sensor (useIR false, or a backward approach) there is nothing to tell whether the pin is
+  // there: always close and lift. (This used to need the 3 in too, so a robot that stopped a little short --
+  // pushing the pin, out of time -- left the claw open and the lift down, and the routine carried on.)
+  if (sensing && !detected && distance > offset && off > 3.0f) {
+    runlog::event("pin missed: %.1f in from the end point", off);
     return false;
   }
   setClawPiston(false); // OFF = close on the pin
@@ -225,6 +523,109 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
   // The lift goes to its level on its own task, so the routine moves straight on to its next position.
   liftGoToLevel(level, true);
   return true;
+}
+
+bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParams params, float contactIn,
+                       bool (*cancelled)()) {
+  // ── tuning ──
+  constexpr float ARRIVE_IN = 1.5f;      // this close counts as there
+  constexpr uint32_t STALL_MS = 400;     // no progress for this long = stalled ...
+  constexpr float STALL_MOVE_IN = 0.5f;  // ... progress = moved this far
+  constexpr float STALL_TURN_DEG = 3.0f; //     or turned this much (a turn moves nothing)
+  constexpr int MAX_TRIES = 4;           // stalls / short finishes before it gives up
+  constexpr float BACKOFF_IN = 4.0f;     // after a stall, back away this far before going again
+  constexpr float DETOUR_IN = 8.0f;      // from the second stall: go round, this far to the side
+  constexpr float AIM_DEG = 25.0f;       // turn in place first when pointing further off than this
+  constexpr float CONTACT_AIM_DEG = 8.0f; // ... on the drive into the matchload / goal: it must arrive straight on
+  constexpr float FIELD_IN = 68.0f;      // detour points stay inside the walls
+  constexpr float degrees = 57.2957795f;
+
+  chassis.waitUntilDone();
+  const uint32_t began = pros::millis();
+  const int budget = std::max(timeoutMs * 3, timeoutMs + 3000); // generous: it is meant to get there
+  auto remaining = [&] { return std::max(0, budget - int(pros::millis() - began)); };
+  auto stopped = [&] { return cancelled && cancelled(); };
+  const bool chained = params.minSpeed > 0 && params.earlyExitRange > 0;
+  const float tol = std::max(ARRIVE_IN, chained ? params.earlyExitRange : 0.0f);
+  auto distLeft = [&] {
+    const auto p = chassis.getPose();
+    return std::hypot(x - p.x, y - p.y);
+  };
+
+  enum { FINISHED, STALLED, OUT };
+  // Waits out the motion just started. Stops it when it makes no progress for STALL_MS.
+  auto watch = [&]() -> int {
+    auto ref = chassis.getPose();
+    uint32_t refAt = pros::millis();
+    pros::delay(10);
+    while (chassis.isInMotion()) {
+      if (stopped() || remaining() == 0) {
+        chassis.cancelMotion();
+        return OUT;
+      }
+      const auto p = chassis.getPose();
+      const uint32_t now = pros::millis();
+      if (std::hypot(p.x - ref.x, p.y - ref.y) > STALL_MOVE_IN || std::fabs(wrap180(p.theta - ref.theta)) > STALL_TURN_DEG) {
+        ref = p;
+        refAt = now;
+      } else if (now - refAt >= STALL_MS) {
+        chassis.cancelMotion();
+        return STALLED;
+      }
+      pros::delay(10);
+    }
+    return FINISHED;
+  };
+  // One straight leg: face (tx, ty) if far off, then drive there.
+  auto leg = [&](float tx, float ty, bool last) -> int {
+    const auto p = chassis.getPose();
+    float want = std::atan2(tx - p.x, ty - p.y) * degrees + (params.forwards ? 0.0f : 180.0f);
+    const float aim = (last && contactIn > 0) ? CONTACT_AIM_DEG : AIM_DEG;
+    if (std::fabs(wrap180(want - p.theta)) > aim) {
+      chassis.turnToPoint(tx, ty, std::min(remaining(), 1200), {.forwards = params.forwards}, true);
+      if (watch() == OUT) return OUT;
+    }
+    lemlib::MoveToPointParams mp = params;
+    if (!last) mp.minSpeed = 0, mp.earlyExitRange = 0; // a detour point is reached, not rolled through
+    chassis.moveToPoint(tx, ty, remaining(), mp, true);
+    return watch();
+  };
+
+  int tries = 0;
+  bool detour = false;
+  while (true) {
+    const float d = distLeft();
+    if (d <= tol) return true;
+    if (stopped() || remaining() == 0 || tries > MAX_TRIES) {
+      if (!stopped()) runlog::event("strict drive gave up %.1f in from (%.1f, %.1f) after %d tries", d, x, y, tries);
+      return false;
+    }
+    if (detour) { // round whatever is in the way: a point half way there, to one side (alternating)
+      const auto p = chassis.getPose();
+      const float ux = (x - p.x) / d, uy = (y - p.y) / d, side = (tries % 2) ? 1.0f : -1.0f;
+      const float mx = std::clamp(p.x + (x - p.x) * 0.5f + uy * DETOUR_IN * side, -FIELD_IN, FIELD_IN);
+      const float my = std::clamp(p.y + (y - p.y) * 0.5f - ux * DETOUR_IN * side, -FIELD_IN, FIELD_IN);
+      runlog::event("strict drive: detour via (%.1f, %.1f)", mx, my);
+      if (leg(mx, my, false) == OUT) return false;
+    }
+    const int r = leg(x, y, true);
+    if (r == OUT) return false;
+    if (distLeft() <= tol) return true;
+    if (r == STALLED) {
+      // a leg that is meant to press on something (the matchload, into a goal) ends where it stops
+      if (contactIn > 0 && distLeft() <= contactIn) return true;
+      tries++;
+      runlog::event("strict drive stalled %.1f in from (%.1f, %.1f): try %d", distLeft(), x, y, tries);
+      const auto p = chassis.getPose();
+      const float dir = (p.theta + (params.forwards ? 0.0f : 180.0f)) / degrees; // the way it was going
+      chassis.moveToPoint(p.x - std::sin(dir) * BACKOFF_IN, p.y - std::cos(dir) * BACKOFF_IN,
+                          std::min(remaining(), 800), {.forwards = !params.forwards, .maxSpeed = 70}, true);
+      if (watch() == OUT) return false;
+      detour = tries >= 2;
+    } else {
+      tries++; // LemLib settled short (its 3 in exit): just go again from here
+    }
+  }
 }
 
 void moveToPointDecel(float x, float y, int timeoutMs, lemlib::MoveToPointParams params,

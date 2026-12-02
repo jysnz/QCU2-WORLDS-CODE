@@ -111,18 +111,25 @@ void runStep(const Step &s) {
                             true);
         break;
     case SWING_HDG:
-        chassis.swingToHeading(s.theta, sideFrom(s.sideIdx), s.timeoutMs,
-                               {.direction = dirFrom(s.dirIdx), .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
-                                .earlyExitRange = s.earlyExit},
-                               true);
+        swingToHeading(s.theta, sideFrom(s.sideIdx), s.timeoutMs,
+                       {.direction = dirFrom(s.dirIdx), .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
+                        .earlyExitRange = s.earlyExit},
+                       [] { return cancelRun.load() || workerExit.load(); });
         break;
     case SWING_PT:
-        chassis.swingToPoint(s.x, s.y, sideFrom(s.sideIdx), s.timeoutMs,
-                             {.forwards = s.forwards, .direction = dirFrom(s.dirIdx), .maxSpeed = s.maxSpeed,
-                              .minSpeed = s.minSpeed, .earlyExitRange = s.earlyExit},
-                             true);
+        swingToPoint(s.x, s.y, sideFrom(s.sideIdx), s.timeoutMs,
+                     {.forwards = s.forwards, .direction = dirFrom(s.dirIdx), .maxSpeed = s.maxSpeed,
+                      .minSpeed = s.minSpeed, .earlyExitRange = s.earlyExit},
+                     [] { return cancelRun.load() || workerExit.load(); });
         break;
     case MOVE_PT:
+        if (s.dirIdx == 1) { // strict (Go to matchload / Shoot at goal): the theta slot carries contactIn
+            moveToPointStrict(s.x, s.y, s.timeoutMs,
+                              {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
+                               .earlyExitRange = s.earlyExit},
+                              s.theta, [] { return cancelRun.load() || workerExit.load(); });
+            break;
+        }
         chassis.moveToPoint(s.x, s.y, s.timeoutMs,
                             {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
                              .earlyExitRange = s.earlyExit}, false);

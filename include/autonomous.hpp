@@ -13,6 +13,7 @@ void updated();
 void etonasiguro();
 void auto_30sec();
 void etonaaaa();
+void hapon();
 void runAutonomous();
 void skills();
 void skillsV1();

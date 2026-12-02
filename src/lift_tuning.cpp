@@ -65,8 +65,8 @@ static void defaultTuning(LiftTuning &t) {
     t.combos[1] = {"arm_stall_d", 3, {{0, 4, 0, 100, 200, 0, 0, 0}, {0, 6, 4, 100, 500, 0, 0, 0}, {0, 4, 0, 100, 500, 3, 0, 0}}};
     t.levelCount = 7;
     t.levels[0] = {"Level1", 0.0, -1, -1.0, -1};
-    t.levels[1] = {"Level2", 713.2, -1, 426.2, -1};
-    t.levels[2] = {"Level3", 1236.0, -1, 890.6, -1};
+    t.levels[1] = {"Level2", 709.6, -1, 338.8, -1};
+    t.levels[2] = {"Level3", 1238.4, -1, 862.0, -1};
     t.levels[3] = {"Level4", 1721.0, -1, 1424.6, -1};
     t.levels[4] = {"Level5", 359.4, 0, 32.4, -1};
     t.levels[5] = {"Level6", 967.2, 0, 645.0, -1};

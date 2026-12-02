@@ -15,6 +15,28 @@ void moveToPointDecel(float x, float y, int timeoutMs, lemlib::MoveToPointParams
 void moveToPointSmooth(float x, float y, int timeoutMs, lemlib::MoveToPointParams params,
                        float decelRange, float decelSpeed, bool async = true, int steps = 4);
 
+// Swing turns (one side held, the other drives) that stop ON the heading. The planner exports these
+// in place of chassis.swingToHeading / swingToPoint: LemLib's swing reuses the in-place turn PID, and
+// with only one side driving that PID is underdamped (it overshoots) and its small corrections back are
+// too weak to move one side (it can sit a few degrees off). These plan the speed so the robot can
+// always stop by the target, and push through the last degree. Same parameters as LemLib's; minSpeed
+// > 0 chains into the next motion exactly like LemLib (exits at earlyExitRange or on passing the
+// target). Blocking. Returns false on a timeout or when `cancelled` says so.
+bool swingToHeading(float theta, lemlib::DriveSide lockedSide, int timeoutMs,
+                    lemlib::SwingToHeadingParams params = {}, bool (*cancelled)() = nullptr);
+bool swingToPoint(float x, float y, lemlib::DriveSide lockedSide, int timeoutMs,
+                  lemlib::SwingToPointParams params = {}, bool (*cancelled)() = nullptr);
+
+// A moveToPoint that does not stop until it is at (x, y) (within 1.5 in, or the earlyExitRange of a chained
+// one). Go to matchload and Shoot at goal drive with it. When the robot makes no progress for 0.4 s it has
+// stalled: it backs off 4 in, faces the point and goes again; from the second stall it goes round, via a
+// point 8 in to one side (then the other). It gives up after 4 stalls or 3x timeoutMs (at least
+// timeoutMs + 3 s), or when `cancelled` says so, and returns false.
+// contactIn > 0: a leg meant to press against something (into the matchload, into a goal) -- stalling
+// within that many inches of the point counts as arrived. Blocking.
+bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParams params = {},
+                       float contactIn = 0, bool (*cancelled)() = nullptr);
+
 void drivetrainReset();
 bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed = 127,
              bool forwards = true, float reach = 0, float decelRange = 0, float decelSpeed = 40,

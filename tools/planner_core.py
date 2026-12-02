@@ -849,7 +849,8 @@ PARAM_SPEC = {
     "lineUpIn": (10.0, "num"),                    # goToMatchload: the straight, squared-up run in
     "avoidPins": (False, "bool"),                 # goToMatchload: route round the pins on the field
     "backOffIn": (8.0, "num"),                    # goToMatchload: backed off the goal before the next move
-    "smoothMotion": (True, "bool"),               # goToMatchload / shootAtGoal: flow where it costs no aim
+    "smoothMotion": (True, "bool"),
+    "contactIn": (0.0, "num"),                    # a strict drive (see strict_drives): stall this near = there               # goToMatchload / shootAtGoal: flow where it costs no aim
     "goalSpeed": (127, "num"),                    # goToMatchload: top speed from the pickup to the shot
     "cycles": (1, "int"),                         # goToMatchload: fetch and score this many times
     "goalTimeout": (0, "int"),                    # ms for each drive to the goal (0 = automatic)
@@ -1041,7 +1042,7 @@ def block_code(b):
         # the trailing wallPin, useVision, useIR arguments are only written when one of them
         # is not the default, so plans that use the defaults export exactly as they always did
         tf = lambda v: "true" if v else "false"
-        wall, vis, ir = bool(b.get("wallPin")), b.get("useVision", True), b.get("useIR", True)
+        wall, vis, ir = bool(b.get("wallPin")), b.get("useVision", True), pin_uses_sensor(b)
         pose = bool(b.get("usePose"))
         early = float(b.get("earlyExitRange", GO_TO_PIN_EXIT))
         args = [tf(wall), tf(vis), tf(ir), tf(pose), f"{early:.2f}"]
@@ -1074,10 +1075,14 @@ def block_code(b):
     if k == "turnToPoint":
         return f"chassis.turnToPoint({b['x']:.2f}, {b['y']:.2f}, {t}, {o});"
     if k == "swingToHeading":
-        return f"chassis.swingToHeading({b['theta']:.2f}, {side}, {t}, {o});"
+        # functions.cpp's swing (stops on the heading), not lemlib's chassis.swingToHeading
+        return f"swingToHeading({b['theta']:.2f}, {side}, {t}, {o});"
     if k == "swingToPoint":
-        return f"chassis.swingToPoint({b['x']:.2f}, {b['y']:.2f}, {side}, {t}, {o});"
+        return f"swingToPoint({b['x']:.2f}, {b['y']:.2f}, {side}, {t}, {o});"
     if k == "moveToPoint":
+        if b.get("strict"):     # Go to matchload / Shoot at goal: keeps going until it is there
+            return (f"moveToPointStrict({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, "
+                    f"{float(b.get('contactIn', 0.0)):.1f});")
         if b.get("decelRange", 0) > 0 and b.get("decelSteps", 1) >= 2:
             return (f"moveToPointSmooth({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, "
                     f"{b['decelRange']:.2f}, {b['decelSpeed']:.0f}, true, "
@@ -1163,7 +1168,7 @@ def block_summary(b):
         return (f"goToPin ({b['x']:.1f}, {b['y']:.1f}) lift {b['level']}"
                 + ("" if b.get("forwards", True) else " BWD") + (" WALL" if b.get("wallPin") else "")
                 + ("" if b.get("useVision", True) else " noVIS")
-                + ("" if b.get("useIR", True) else " noIR")
+                + ("" if pin_uses_sensor(b) else " noIR")
                 + (" POSE" if b.get("usePose") else "")
                 + ("" if abs(b.get("earlyExitRange", GO_TO_PIN_EXIT) - GO_TO_PIN_EXIT) < 1e-6
                    else f" exit {b['earlyExitRange']:g}")
@@ -1217,7 +1222,7 @@ def block_to_plan_add(b):
         #  2 = the vision sensor is off, 4 = the IR sensor is off, 8 = drive with moveToPose;
         #  0 = the defaults)
         flags = ((1 if b.get("wallPin") else 0) | (0 if b.get("useVision", True) else 2)
-                 | (0 if b.get("useIR", True) else 4) | (8 if b.get("usePose") else 0))
+                 | (0 if pin_uses_sensor(b) else 4) | (8 if b.get("usePose") else 0))
         # (the minSpeed slot, unused by a pin drive, carries earlyExitRange)
         return "PLAN ADD {} {:.2f} {:.2f} 0 {} {} {} {} {:.1f} {:.2f} {:.2f} {:.1f} {:.2f}".format(
             k, b["x"], b["y"], t, 1 if b.get("forwards", True) else 0, level_index(b),
@@ -1233,6 +1238,12 @@ def block_to_plan_add(b):
         side_field = 0 if b.get("waitLift", "YES") == "YES" else 1
     if b["kind"] == "moveToPoint" and b.get("decelSteps", 1) >= 2:
         side_field = min(8, int(b["decelSteps"]))   # 2+ = ramp stages (brain: moveToPointSmooth)
+    if b["kind"] == "moveToPoint" and b.get("strict"):
+        # a moveToPoint has no direction or heading: dir 1 = strict, the heading slot = contactIn
+        return ("PLAN ADD {} {:.2f} {:.2f} {:.2f} {} {} 1 0 {:.1f} {:.1f} {:.2f} 0 0"
+                .format(k, b["x"], b["y"], float(b.get("contactIn", 0.0)), t,
+                        1 if b.get("forwards", True) else 0, b.get("maxSpeed", 127),
+                        b.get("minSpeed", 0), b.get("earlyExitRange", 0.0)))
     return ("PLAN ADD {} {:.2f} {:.2f} {:.2f} {} {} {} {} {:.1f} {:.1f} {:.2f} {:.2f} {:.2f}"
             .format(k, b.get("x", 0.0), b.get("y", 0.0), b.get("theta", 0.0), t,
                     1 if b.get("forwards", True) else 0,
@@ -1563,6 +1574,7 @@ _CALL_ARGS = {
     "moveToPoint": ["x", "y", "timeout"],
     "moveToPointDecel": ["x", "y", "timeout", "decelRange", "decelSpeed"],
     "moveToPointSmooth": ["x", "y", "timeout", "decelRange", "decelSpeed", "_async", "decelSteps"],
+    "moveToPointStrict": ["x", "y", "timeout", "contactIn"],
     "moveToPose": ["x", "y", "theta", "timeout"],
 }
 
@@ -1660,7 +1672,7 @@ def parse_auto_line(line):
         return new_block("goToPin", **vals)
     if fn not in _CALL_ARGS:
         return None
-    kind ="moveToPoint" if fn in ("moveToPointDecel", "moveToPointSmooth") else fn
+    kind ="moveToPoint" if fn in ("moveToPointDecel", "moveToPointSmooth", "moveToPointStrict") else fn
     vals = {}
     for name, text in zip(_CALL_ARGS[fn], pos):
         if not name.startswith("_"):
@@ -1676,7 +1688,10 @@ def parse_auto_line(line):
     # a swing's backwards flag isn't exported to C++; the trailing comment keeps it
     if kind.startswith("swing") and re.search(r"\bBWD\b", comment):
         vals["forwards"] = False
-    return new_block(kind, **{k: v for k, v in vals.items() if k in KIND_PARAMS[kind]})
+    block = new_block(kind, **{k: v for k, v in vals.items() if k in KIND_PARAMS[kind]})
+    if fn == "moveToPointStrict":
+        block.update(strict=True, contactIn=float(vals.get("contactIn", 0.0)))
+    return block
 
 
 def read_auto_function(name, cpp_path=AUTONOMOUS_CPP):
@@ -1751,6 +1766,7 @@ class RobotSpec:
     trackWidth = 15.0        # in
     wheelDiameter = 3.25     # in
     rpm = 458.0
+    horizontalDrift = 2.0    # the drivetrain's; a moveToPose with horizontalDrift 0 uses it
     lateral = dict(kP=10, kI=0, kD=28, windup=3, smallErr=1, smallTime=100, largeErr=3,
                    largeTime=500, slew=20)
     angular = dict(kP=5.6, kI=0.001, kD=28.59, windup=0, smallErr=0, smallTime=0, largeErr=0,
@@ -1787,13 +1803,17 @@ class RobotSpec:
 
         spec.length = positive_value("ROBOT_LENGTH", spec.length)
         spec.width = positive_value("ROBOT_WIDTH", spec.width)
-        m = re.search(r"lemlib::Drivetrain\s+\w+\s*\([^,]+,[^,]+,\s*([\d.]+)\s*,\s*"
-                      r"lemlib::Omniwheel::(\w+)\s*,\s*([\d.]+)", src)
+        # The numbers may be written out or be constexpr names (TRACK_WIDTH, DRIVE_RPM): main.cpp
+        # uses names, which this used to miss, leaving the simulation on a 15 in track.
+        m = re.search(r"lemlib::Drivetrain\s+\w+\s*\([^,]+,[^,]+,\s*([\w.]+)\s*,\s*"
+                      r"lemlib::Omniwheel::(\w+)\s*,\s*([\w.]+)\s*(?:,\s*([\w.]+))?", src)
         if m:
-            spec.trackWidth = float(m.group(1))
+            spec.trackWidth = positive_value(m.group(1), spec.trackWidth)
             spec.wheelDiameter = {"NEW_2": 2.0, "NEW_275": 2.75, "OLD_275": 2.75, "NEW_325": 3.25,
                                   "OLD_325": 3.25, "NEW_4": 4.0, "OLD_4": 4.0}.get(m.group(2), 3.25)
-            spec.rpm = float(m.group(3))
+            spec.rpm = positive_value(m.group(3), spec.rpm)
+            if m.group(4):
+                spec.horizontalDrift = positive_value(m.group(4), spec.horizontalDrift)
         keys = ("kP", "kI", "kD", "windup", "smallErr", "smallTime", "largeErr", "largeTime", "slew")
         for name, attr in (("lateral_controller", "lateral"), ("angular_controller", "angular")):
             m = re.search(r"lemlib::ControllerSettings\s+" + name + r"\s*\(([^)]*)\)", src)
@@ -1988,6 +2008,8 @@ def sim_move_to_pose(robot, b, trace, log=None):
     tx, ty = b["x"], b["y"]
     tth = b["theta"] if fwd else (b["theta"] + 180) % 360
     lead, drift = b.get("lead", 0.6), b.get("horizontalDrift", 0.0)
+    if drift <= 0:      # lemlib: 0 means the drivetrain's horizontalDrift (2 here), not "no limit"
+        drift = SPEC.horizontalDrift
     lat, ang = PID(SPEC.lateral), PID(SPEC.angular)
     small = ExitCondition(SPEC.lateral["smallErr"], SPEC.lateral["smallTime"])
     large = ExitCondition(SPEC.lateral["largeErr"], SPEC.lateral["largeTime"])
@@ -2016,13 +2038,12 @@ def sim_move_to_pose(robot, b, trace, log=None):
         angOut = ang.update(angErr)
         latOut = slew(lat.update(latErr), prevLat, SPEC.lateral["slew"])
         if drift > 0 and dc > 0.1:
-            # curvature to the carrot -> max speed before the wheels slip
+            # curvature to the carrot -> max speed before the wheels slip (lemlib::getCurvature:
+            # 2 * the carrot's distance off the heading line / distance^2). Worked out from the
+            # compass heading's unit vector; lemlib's tan() form wants a math-convention angle.
             hr = math.radians(eff)
-            a = -math.tan(hr) if abs(math.cos(hr)) > 1e-6 else 1e6
-            c = math.tan(hr) * x - y
-            xp = abs(a * cx + cy + c) / math.hypot(a, 1)          # dist from carrot to heading line
-            side = math.copysign(1, math.sin(hr) * (cy - y) - math.cos(hr) * (cx - x))
-            curv = side * (2 * xp) / (dc * dc)
+            xp = abs(math.sin(hr) * (cy - y) - math.cos(hr) * (cx - x))   # carrot off the heading line
+            curv = (2 * xp) / (dc * dc)
             if abs(curv) > 1e-6:
                 maxSlip = math.sqrt(drift * (1 / abs(curv)) * 9.8)
                 latOut = max(-maxSlip, min(maxSlip, latOut))
@@ -2124,6 +2145,70 @@ def sim_turn(robot, b, trace, targetHeading, swingSide=None, headings=None, log=
     return t
 
 
+# functions.cpp's swing turns (swingCore): keep these in step with the constants there.
+SWING_FULL_RATE = 400.0     # deg/s at power 127
+SWING_DECEL = 1000.0        # deg/s^2 the planned rate allows for stopping
+SWING_K_RATE = 0.6
+SWING_LOOKAHEAD = 0.08      # s: plans from where the heading will be by then (the drive lags)
+SWING_K_STATIC = 12.0
+SWING_DONE_DEG, SWING_DONE_RATE, SWING_DONE_MS = 1.0, 15.0, 60
+SWING_NEAR_DEG = 20.0
+
+
+def sim_swing(robot, b, trace, target, side, headings=None, log=None):
+    """functions.cpp swingToHeading / swingToPoint: one side held, the other
+    driven so the turn rate follows sqrt(2 * decel * degrees left) -- it
+    slows in time to stop on the heading. `target(x, y, th)` is the heading
+    to swing to (for a point it moves with the robot). Returns ms taken."""
+    direction = b.get("direction", "AUTO")
+    near = direction == "AUTO"
+    maxSpeed = max(1.0, min(127.0, abs(b["maxSpeed"])))
+    minSpeed = max(0.0, min(maxSpeed, abs(b.get("minSpeed", 0))))
+    chained = minSpeed > 0
+    maxRate, minRate = SWING_FULL_RATE * maxSpeed / 127, SWING_FULL_RATE * minSpeed / 127
+    kV = 127 / SWING_FULL_RATE
+    hist = [robot.th] * 4
+    startErr = None
+    settled = 0
+    t = 0
+    while t < b["timeout"]:
+        x, y, th = robot.pose()
+        tgt = target(x, y, th)
+        if not near and abs(angle_err(tgt, th)) < SWING_NEAR_DEG:
+            near = True
+        err = angle_err(tgt, th, "AUTO" if near else direction)
+        if startErr is None:
+            startErr = err
+        hist = hist[1:] + [th]
+        rate = angle_err(hist[-1], hist[0]) / (3 * LOOP_S)
+        if chained and (abs(err) < b.get("earlyExitRange", 0) or (err > 0) != (startErr > 0)):
+            break
+        if not chained:
+            settled = settled + 1 if abs(err) < SWING_DONE_DEG and abs(rate) < SWING_DONE_RATE else 0
+            if settled * LOOP_S * 1000 >= SWING_DONE_MS:
+                break
+        coming = max(0.0, math.copysign(1, err) * rate * SWING_LOOKAHEAD)
+        want = min(maxRate, math.sqrt(2 * SWING_DECEL * max(0.0, abs(err) - 0.25 - coming)))
+        if chained:
+            want = max(want, minRate)
+        want = math.copysign(want, err)
+        out = kV * want + SWING_K_RATE * (want - rate)
+        if abs(err) > SWING_DONE_DEG * 0.5:
+            out += math.copysign(SWING_K_STATIC, err)
+        out = max(-maxSpeed, min(maxSpeed, out))
+        if side == "LEFT":
+            robot.step(0, -out)
+        else:
+            robot.step(out, 0)
+        if log is not None:
+            log.append((t, 0.0, out, (robot.vl + robot.vr) / 2, err))
+        t += LOOP_S * 1000
+        trace.append((robot.x, robot.y))
+        if headings is not None:
+            headings.append(robot.th)
+    return t
+
+
 def simulate(blocks, start, logs=None, times=None, poses=None):
     """Runs the block list through the simulator from `start` = (x, y,
     theta). Returns, per block, (endPose, shape):
@@ -2197,10 +2282,15 @@ def simulate(blocks, start, logs=None, times=None, poses=None):
                     if (b["x"], b["y"]) != (x0, y0) else th0
             swingSide = b.get("side") if k.startswith("swing") else None
             heads = [th0]
-            if log is not None:
+            if swingSide:       # a swing also hands back its headings, so it is always run
+                if k == "swingToPoint":
+                    fwd = b.get("forwards", True)
+                    aim = lambda x, y, th, px=b["x"], py=b["y"], fwd=fwd:                         heading_to(x, y, px, py, fwd) if math.hypot(px - x, py - y) >= 0.5 else th
+                else:
+                    aim = lambda x, y, th, tgt=target: tgt
+                dur = sim_swing(robot, b, trace, aim, swingSide, heads, log)
+            elif log is not None:
                 dur = sim_turn(robot, b, trace, target, swingSide, heads, log)
-            elif swingSide:     # a swing also hands back its headings, so it is always run
-                dur = sim_turn(robot, b, trace, target, swingSide, heads)
             else:
                 dur = _cached_motion(sim_turn, robot, b, trace, target)
             if swingSide:
@@ -2278,6 +2368,13 @@ def load_claw_side():
 
 def save_claw_side(side):
     _save_robot_setting("clawSide", side)
+
+
+def pin_uses_sensor(b):
+    """Whether goToPin `b` watches the claw sensor (VL53L0X): only when the block allows it AND the robot
+    has one ("robot has the claw pin sensor" in the planner). Without it the pin is taken on odometry
+    alone: drive to the spot, close the claw there."""
+    return bool(b.get("useIR", True)) and bool(PLAN_CTX.get("pinSensor", True))
 
 
 def load_pin_sensor():
@@ -3889,6 +3986,30 @@ def frame_at(frames, seconds):
     return frames[max(0, min(len(frames) - 1, at - 1))]
 
 
+# The drives a Go to matchload / Shoot at goal stands for run as moveToPointStrict on the robot: each keeps
+# going until it is at its point, and backs off and goes round when something stops it. The last drive
+# before the pickup or the shot presses into the matchload / goal on purpose, so a stall within
+# CONTACT_IN (or the shot's push + 1.5 in) of its point counts as there.
+CONTACT_IN = 3.0
+_CONTACT_SKIP = ("waitUntilDone", "turnToPoint", "turnToHeading", "liftWait", "liftToLevel", "claw")
+
+
+def strict_drives(sub, b):
+    """Marks every moveToPoint of an expanded Go to matchload / Shoot at goal `sub` strict (in place).
+    The legs between keep their early exits (smooth motion hands them over on the move); the drive
+    into the matchload and into the goal always runs to a stop on its point."""
+    contact = round(max(CONTACT_IN, float(b.get("push", 0.0) or 0.0) + 1.5), 1)
+    for j, s in enumerate(sub):
+        if s["kind"] != "moveToPoint":
+            continue
+        s["strict"] = True
+        nxt = next((t["kind"] for t in sub[j + 1:] if t["kind"] not in _CONTACT_SKIP), None)
+        s["contactIn"] = contact if nxt in ("pinPickup", "shootToGoal") else 0.0
+        if s["contactIn"]:      # the end at the matchload / goal is never handed over early
+            s["minSpeed"], s["earlyExitRange"] = 0.0, 0.0
+    return sub
+
+
 def expand_plan(blocks, start):
     """(flat, spans): the blocks as the robot runs them -- every Shoot at goal replaced by the
     blocks it stands for -- and, per original block, its (first, end) range in `flat`."""
@@ -3899,6 +4020,7 @@ def expand_plan(blocks, start):
         if b["kind"] in EXPANDED:
             sub = expand_block(b, sim[i - 1][0] if i > 0 else tuple(start), follow_up(blocks, i),
                                claw_left_open(blocks[:i]))
+            strict_drives(sub, b)
             # remember where the expansion came from, so writing the function into autonomous.cpp
             # can leave a marker that Edit auto turns back into this one block
             sub[0]["_shoot"] = json.dumps(without_view(b))

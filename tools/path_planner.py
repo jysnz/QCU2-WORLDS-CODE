@@ -160,6 +160,9 @@ class PlannerWindow(tk.Toplevel):
         self.robotPath = []
         self.planStatus = ("IDLE", -1, 0)
         self.pendingRun = None
+        # set before the first robot state arrives: applyState reads it, and it used to exist only
+        # after a lost connection -- so the first state raised and the header sat on "brain: waiting..."
+        self.reconnecting = False
         self._uploadList, self._uploadSpans = [], []   # what was last sent to the brain
         self._uploadStart = [0.0, 0.0, 0.0]            # ...and the start pose it was planned from
         self.uploadStarted = 0.0
@@ -1544,8 +1547,9 @@ class PlannerWindow(tk.Toplevel):
         tk.Checkbutton(sz, text="robot has the claw pin sensor (VL53L0X)", anchor="w",
                        variable=self.pinSensorVar, command=self.pinSensorChanged) \
             .pack(fill="x", padx=10)
-        hint(sz, "Off: Go to matchload drives to the spot, closes the claw and goes to score "
-                 "without checking for a pin. It applies to every plan.")
+        hint(sz, "Off: Go to pin drives to the pin on odometry alone and closes the claw there; "
+                 "Go to matchload drives to the spot, closes the claw and goes to score without "
+                 "checking for a pin. It applies to every plan.")
         self.saveLogVar = tk.BooleanVar(value=load_save_log())
         tk.Checkbutton(sz, text="save run log (the robot records each run and sends it back)",
                        anchor="w", variable=self.saveLogVar, command=self.saveLogChanged) \
@@ -1852,6 +1856,7 @@ class PlannerWindow(tk.Toplevel):
 
     def pinSensorChanged(self):
         try:
+            PLAN_CTX["pinSensor"] = bool(self.pinSensorVar.get())   # goToPin's export reads it
             save_pin_sensor(self.pinSensorVar.get())
         except OSError as err:
             messagebox.showerror("Pin sensor", "The choice is in use now, but it could not be "
@@ -2664,6 +2669,9 @@ class PlannerWindow(tk.Toplevel):
     # much heading change -- a turnToHeading for a degree or two would cost
     # its whole timeout for nothing.
     TURN_DEG = 3.0
+    # blocks that move the robot (the rest -- waits, lift, claw -- leave it where it is)
+    MOVE_KINDS = ("moveToPoint", "moveToPose", "turnToHeading", "turnToPoint", "swingToHeading",
+                  "swingToPoint", "goToPin", "goToMatchload", "shootAtGoal", "setPose", "odomReset")
 
     def applyDrawnPath(self):
         """Turn the drawn route into blocks: first point = start pose
@@ -2743,9 +2751,18 @@ class PlannerWindow(tk.Toplevel):
                         default=None)
                 if n is not None:
                     chosen[n] = w[3]
+        # Straight after a goToPin, the robot is not reliably where the simulation leaves it: the claw
+        # sensor grabs the pin early, the lock-on drives at what it sees, a stall re-aims. A turnToHeading
+        # worked out here would then point off the line and the moveToPoint after it would curve. So the
+        # first leg after a pin gets a turnToPoint instead, aimed on the robot from wherever it really is.
+        afterPin = not replace and next(
+            (b["kind"] for b in reversed(self.blocks) if b["kind"] in self.MOVE_KINDS), None) == "goToPin"
         for i, (x, y, stop) in enumerate(rest):
             want = heading_to(cx, cy, x, y, fwd)
-            if turnFirst or legs[i]:
+            if i == 0 and afterPin and (turnFirst or legs[i]):
+                blocks.append(new_block("turnToPoint", x=round(x, 2), y=round(y, 2), forwards=fwd))
+                blocks.append(new_block("waitUntilDone"))
+            elif turnFirst or legs[i]:
                 # A straight leg (right click) is aimed down first, so the
                 # moveToPoint after it drives a straight line. Without that
                 # the robot steers onto the point as it goes -- a curve --
@@ -4778,6 +4795,8 @@ class PlannerWindow(tk.Toplevel):
         col = 0
         grouped = [n for n in KIND_PARAMS[b["kind"]] if n in PIN_OPTION_LABELS]
         hidden = ()
+        if b["kind"] == "goToPin" and not self.pinSensorVar.get():
+            hidden = ("useIR",)     # no VL53L0X on the robot: goToPin goes on odometry alone
         if b["kind"] == "shootAtGoal" and b.get("isPin") == "YES":
             hidden = ("shootLevel", "timeout")  # always Level1, and nothing to time out
         if b["kind"] == "goToMatchload":        # only what the chosen way of getting the pin uses

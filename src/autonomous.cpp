@@ -475,35 +475,47 @@ void auto_30sec() {
 // BEGIN planner: etonaaaa  (tools/path_planner.py -- saving this plan again replaces everything up to END)
 // Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
 void etonaaaa() {
-    chassis.setPose(-35.70, -63.00, 0.20);  // start pose
-    liftRunLevel(1, false, true, 2000);  // 1: liftToLevel Level2 LIFT (async)
-    chassis.swingToHeading(36.90, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 2: swingToHeading hdg 36.9 RIGHT 2000ms
+    chassis.setPose(-35.70, -60.30, 46.00);  // start pose
+    // planner-shoot {"kind": "goToMatchload", "matchTimeout": 0, "goalTimeout": 0, "x": -62.2, "y": -59.9, "goalX": -24, "goalY": -48, "goalSide": "LEFT", "cycles": 1, "getPinFromIntake": false, "intakeWaitMs": 1000, "confirmMs": 500, "stopIfNoPin": false, "avoidPins": false, "forwards": true, "lineUpIn": 10.0, "backupIn": 8.0, "backOffIn": 8.0, "smoothMotion": true, "matchSpeed": 127, "goalSpeed": 127, "homeAsync": false, "level": "Level2", "waitLift": "NO", "minSpeed": 0, "maxSpeed": 127, "push": 3.0, "timeout": 2000}
+    setClawPiston(true);  // 1: claw ON
+    chassis.moveToPoint(-40.20, -59.90, 500, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 2: moveToPoint (-40.2, -59.9) 500ms
     while (chassis.isInMotion()) pros::delay(10);  // 3: waitUntilDone
-    chassis.turnToHeading(42.15, 1000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 4: turnToHeading hdg 42.1 1000ms
+    chassis.moveToPoint(-53.60, -59.90, 2350, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 4: moveToPoint (-53.6, -59.9) 2350ms
     while (chassis.isInMotion()) pros::delay(10);  // 5: waitUntilDone
-    chassis.moveToPoint(-28.60, -52.90, 1350, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 6: moveToPoint (-28.6, -52.9) 1350ms
-    while (chassis.isInMotion()) pros::delay(10);  // 7: waitUntilDone
-    liftRunLevel(0, false, false, 2000);  // 8: liftToLevel Level1 LIFT
-    setClawPiston(true);  // 9: claw ON
-    chassis.moveToPoint(-33.50, -57.50, 1400, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 10: moveToPoint (-33.5, -57.5) BWD 1400ms
+    if (!pinPickup(false, 500, true, false)) return;  // 6: pinPickup sensor 500 ms
+    liftRunLevel(1, false, true, 2000);  // 7: liftToLevel Level2 LIFT (async)
+    chassis.moveToPoint(-47.50, -60.00, 500, {.forwards = false, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 8: moveToPoint (-47.5, -60.0) BWD 500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 9: waitUntilDone
+    chassis.moveToPoint(-38.10, -48.00, 1800, {.forwards = true, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 10: moveToPoint (-38.1, -48.0) 1800ms
     while (chassis.isInMotion()) pros::delay(10);  // 11: waitUntilDone
-    chassis.turnToHeading(303.15, 1800, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 12: turnToHeading hdg 303.1 1800ms
+    chassis.moveToPoint(-32.30, -48.00, 1600, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 12: moveToPoint (-32.3, -48.0) 1600ms
     while (chassis.isInMotion()) pros::delay(10);  // 13: waitUntilDone
-    chassis.moveToPoint(-38.10, -55.10, 1450, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 14: moveToPoint (-38.1, -55.1) 1450ms
-    while (chassis.isInMotion()) pros::delay(10);  // 15: waitUntilDone
-    pros::delay(500);  // 16: wait 500 ms
-    setClawPiston(false);  // 17: claw OFF
-    liftRunLevel(1, false, true, 2000);  // 18: liftToLevel Level2 LIFT (async)
-    chassis.turnToHeading(35.79, 1750, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 19: turnToHeading hdg 35.8 1750ms
-    while (chassis.isInMotion()) pros::delay(10);  // 20: waitUntilDone
-    chassis.moveToPoint(-31.30, -51.00, 1350, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 21: moveToPoint (-31.3, -51.0) 1350ms
-    while (chassis.isInMotion()) pros::delay(10);  // 22: waitUntilDone
-    liftRunLevel(1, true, false, 2000);  // 23: liftToLevel Level2 DROP
+    liftWaitDone(5000);  // 14: wait for the lift
+    shootToGoal(2000);  // 15: shootToGoal (drop at current level, then open claw)
+    // planner-shoot-end
 }
 // END planner: etonaaaa
 
+// BEGIN planner: hapon  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void hapon() {
+    chassis.setPose(-34.80, -58.30, 48.40);  // start pose
+    chassis.moveToPoint(-28.00, -51.80, 800, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 1: moveToPoint (-28.0, -51.8) 800ms
+    while (chassis.isInMotion()) pros::delay(10);  // 2: waitUntilDone
+    setClawPiston(true);  // 3: claw ON
+    chassis.moveToPoint(-35.10, -58.30, 1350, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 4: moveToPoint (-35.1, -58.3) BWD 1350ms
+    while (chassis.isInMotion()) pros::delay(10);  // 5: waitUntilDone
+    goToPin(-48.00, -48.00, 1, 2600, 127, true, 10.00, 10.00, 40);  // 6: goToPin (-48.0, -48.0) lift Level2 2600ms
+    chassis.turnToPoint(-34.80, -48.20, 1500, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 7: turnToPoint (-34.8, -48.2) 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 8: waitUntilDone
+    chassis.moveToPoint(-29.90, -50.10, 1250, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 9: moveToPoint (-29.9, -50.1) 1250ms
+    while (chassis.isInMotion()) pros::delay(10);  // 10: waitUntilDone
+    liftRunLevel(1, true, false, 2000);  // 11: liftToLevel Level2 DROP
+}
+// END planner: hapon
+
 // No auton selector - only one autonomous routine.
 void runAutonomous() {
-    auto_30sec_auto();
+    etonaaaa();
 }
 

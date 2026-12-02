@@ -13,6 +13,10 @@ from unittest.mock import mock_open, patch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import planner_core as pc  # noqa: E402
 
+# The tests describe the default robot (claw pin sensor fitted), whatever this computer's
+# robot_settings.json says: PLAN_CTX is loaded from that file when planner_core is imported.
+pc.PLAN_CTX["pinSensor"] = True
+
 B = pc.new_block
 START = (-48.0, -60.0, 0.0)
 
@@ -1387,8 +1391,10 @@ class Matchload(unittest.TestCase):
 
 
 class SmoothMatchload(unittest.TestCase):
-    block = Matchload.block
     CTX = dict(Matchload.CTX, exit=6.0, auto=True)
+
+    def block(self, **kw):      # smooth motion is opt-in now: these are about having it on
+        return Matchload.block(self, **dict({"smoothMotion": True}, **kw))
 
     def run_block(self, start, claw="FRONT", **kw):
         block = self.block(**kw)
@@ -1397,8 +1403,8 @@ class SmoothMatchload(unittest.TestCase):
         pick = next(i for i, b in enumerate(seq) if b["kind"] == "pinPickup")
         return block, ctx, seq, pick
 
-    def test_on_by_default(self):
-        self.assertIs(self.block()["smoothMotion"], True)
+    def test_on_by_default(self):     # the drives' strict ends keep the matchload and goal exact
+        self.assertIs(B("goToMatchload")["smoothMotion"], True)
 
     def test_curves_in_without_stopping_and_still_arrives_square(self):
         for claw in ("FRONT", "BACK"):
@@ -1589,7 +1595,8 @@ class BackOutClearOfTheWall(unittest.TestCase):
         """(the backing-out moves of a Go to matchload at `spot`, their (speed at the end,
         pose at the end) in the simulator)."""
         block = B("goToMatchload", **dict({"x": spot[0], "y": spot[1], "goalX": -24,
-                                           "goalY": -48, "goalSide": "LEFT"}, **kw))
+                                           "goalY": -48, "goalSide": "LEFT",
+                                           "smoothMotion": True}, **kw))
         seq = pc.matchload_blocks(block, start, self.CTX)
         held = pc._held_points(block, self.CTX)
         pick = next(i for i, b in enumerate(seq) if b["kind"] == "pinPickup")
@@ -1718,6 +1725,7 @@ class LeaveAtOnce(unittest.TestCase):
         self.addCleanup(angles.stop)
 
     def pickup(self, **kw):
+        kw.setdefault("smoothMotion", True)
         seq = pc.matchload_blocks(self.block(**kw), START, self.CTX)
         return next(b for b in seq if b["kind"] == "pinPickup")
 
@@ -2127,6 +2135,16 @@ class Blocks(unittest.TestCase):
         self.assertEqual(field(useIR=False), "4")
         self.assertEqual(field(wallPin=True, useVision=False, useIR=False), "7")
 
+    def test_go_to_pin_without_the_robot_sensor_goes_on_odometry(self):
+        # "robot has the claw pin sensor" off: every goToPin is sent and exported with the sensor off
+        b = B("goToPin", x=-24, y=-24)
+        with patch.dict(pc.PLAN_CTX, pinSensor=False):
+            self.assertEqual(pc.block_to_plan_add(b).split()[9], "4")
+            self.assertTrue(pc.block_code(b).endswith("false, true, false);"), pc.block_code(b))
+            self.assertIn("noIR", pc.block_summary(b))
+        with patch.dict(pc.PLAN_CTX, pinSensor=True):
+            self.assertEqual(pc.block_to_plan_add(b).split()[9], "0")
+
     def test_mirror_swaps_odom_reset_sides(self):
         b = pc.new_block("odomReset", odomLeft="NO")
         out, _ = pc.flip_plan([b], START, "mirror")
@@ -2281,3 +2299,40 @@ class Calibration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrictDrives(unittest.TestCase):
+    """Go to matchload / Shoot at goal drive with moveToPointStrict: on to the point, round a stall."""
+
+    def flat(self):
+        with patch.dict(pc.PLAN_CTX, dict(goalCurves=False)):
+            blocks = [B("goToMatchload", x=-70.1, y=-60.0, goalX=-24, goalY=-48, goalSide="LEFT"),
+                      B("moveToPoint", x=0, y=0)]
+            return pc.expand_plan(blocks, (0.1, -58.1, 0.0))[0]
+
+    def test_every_drive_of_the_expansion_is_strict_and_only_those(self):
+        flat = self.flat()
+        drives = [b for b in flat if b["kind"] == "moveToPoint"]
+        self.assertTrue(all(b.get("strict") for b in drives[:-1]))
+        self.assertFalse(drives[-1].get("strict"), "a plain moveToPoint block stays plain")
+
+    def test_the_drives_into_the_matchload_and_the_goal_may_stop_on_contact(self):
+        flat = self.flat()
+        kinds = [b["kind"] for b in flat]
+        for stop in ("pinPickup", "shootToGoal"):
+            into = max(i for i in range(kinds.index(stop)) if kinds[i] == "moveToPoint")
+            self.assertGreater(flat[into]["contactIn"], 0, stop)
+            self.assertEqual((flat[into]["minSpeed"], flat[into]["earlyExitRange"]), (0.0, 0.0), stop)
+        self.assertTrue(any(b.get("strict") and b["earlyExitRange"] > 0 for b in flat),
+                        "smooth motion: the legs between still hand over early")
+        free = [b for b in flat if b.get("strict") and b["contactIn"] == 0]
+        self.assertTrue(free, "the legs in between must really arrive")
+
+    def test_export_robot_command_and_read_back(self):
+        b = next(b for b in self.flat() if b.get("strict") and b["contactIn"] > 0)
+        code = pc.block_code(b)
+        self.assertTrue(code.startswith("moveToPointStrict("), code)
+        self.assertEqual(pc.block_to_plan_add(b).split()[7], "1")       # dir slot: strict
+        back = pc.parse_auto_line(code + "  // x")
+        self.assertEqual((back["kind"], back["strict"], back["contactIn"]),
+                         ("moveToPoint", True, b["contactIn"]))

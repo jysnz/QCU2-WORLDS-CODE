@@ -45,6 +45,10 @@ extern pros::Controller controller;
 
 // ─── LemLib chassis ──────────────────────────────────────────────────────────
 extern lemlib::Chassis chassis;
+// The drive sides as LemLib sees them (autonomous front): DriveSide::LEFT is chassisLeft. Only for
+// code that drives like a LemLib motion (the swing turns in functions.cpp).
+extern pros::MotorGroup chassisLeft;
+extern pros::MotorGroup chassisRight;
 
 // Zeroes the odometry pose and makes sure it stays a real number. While the IMU recalibrates its
 // rotation reads infinite, and the first odometry update after it settles adds (finite - inf) =

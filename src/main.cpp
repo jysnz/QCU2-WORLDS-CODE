@@ -91,8 +91,8 @@ static std::vector<std::int8_t> reversedPorts(const pros::MotorGroup& group) {
     for (auto& port : ports) port = -port;
     return ports;
 }
-static pros::MotorGroup chassisLeft(reversedPorts(right_motor_group), pros::MotorGears::green);
-static pros::MotorGroup chassisRight(reversedPorts(left_motor_group), pros::MotorGears::green);
+pros::MotorGroup chassisLeft(reversedPorts(right_motor_group), pros::MotorGears::green);
+pros::MotorGroup chassisRight(reversedPorts(left_motor_group), pros::MotorGears::green);
 lemlib::Drivetrain drivetrain(&chassisLeft, &chassisRight, TRACK_WIDTH, lemlib::Omniwheel::NEW_325, DRIVE_RPM, 2);
 lemlib::OdomSensors sensors(&verticalTracking, nullptr, &horizontalTracking, nullptr, &imu);
 lemlib::ControllerSettings lateral_controller(40, 0, 313, 3, 1, 100, 3, 500, 20);

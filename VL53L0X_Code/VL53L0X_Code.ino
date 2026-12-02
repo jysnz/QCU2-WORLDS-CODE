@@ -48,6 +48,10 @@ constexpr uint8_t I2C_ADDRS[3] = {0x30, 0x31, 0x32};   // only used when SENSOR_
 constexpr uint32_t BAUD = 115200;      // must match DISTANCE_BAUD in distance_diag.hpp on the brain
 constexpr uint32_t FRAME_MS = 20;      // time between frames sent to the brain
 constexpr uint32_t RETRY_MS = 1000;    // how often to retry a sensor that did not start
+// A running sensor that has not finished a reading for this long has stalled (an I2C glitch, a dip in its
+// supply, static): it is reset and started again. It measures every RANGE_PERIOD_MS (20), so this is ~12 missed.
+constexpr uint32_t STALL_MS = 250;
+constexpr uint16_t I2C_TIMEOUT_MS = 20;  // a hung I2C transfer gives up after this instead of freezing the loop
 
 // Sensor timing: a longer budget means less noise but fewer readings per second.
 constexpr uint32_t TIMING_BUDGET_US = 20000;
@@ -76,6 +80,7 @@ DistanceFilter filters[SENSOR_COUNT];
 int filtered[SENSOR_COUNT];   // last filtered value (mm, or -1)
 int rawValue[SENSOR_COUNT];   // last raw value (mm, or -1)
 uint32_t lastSampleMs[SENSOR_COUNT];
+uint32_t stalls[SENSOR_COUNT];  // how many times each sensor stalled and was restarted (shown on USB)
 uint32_t lastFrameMs = 0;
 uint32_t lastTryMs = 0;
 
@@ -193,6 +198,48 @@ void printBootDiagnostics() {
                   XSHUT_PINS[0]);
 }
 
+// A sensor stopped mid-transfer can hold SDA low, and then nothing on the bus answers until it is clocked
+// free: up to 9 clocks on SCL let it finish the byte, then a STOP releases the bus.
+void i2cRecoverBus() {
+  Wire.end();
+  pinMode(SDA_PIN, INPUT_PULLUP);
+  pinMode(SCL_PIN, OUTPUT_OPEN_DRAIN);
+  for (int i = 0; i < 9 && digitalRead(SDA_PIN) == LOW; i++) {
+    digitalWrite(SCL_PIN, LOW);
+    delayMicroseconds(5);
+    digitalWrite(SCL_PIN, HIGH);
+    delayMicroseconds(5);
+  }
+  pinMode(SDA_PIN, OUTPUT_OPEN_DRAIN);  // STOP: SDA rises while SCL is high
+  digitalWrite(SDA_PIN, LOW);
+  delayMicroseconds(5);
+  digitalWrite(SCL_PIN, HIGH);
+  delayMicroseconds(5);
+  digitalWrite(SDA_PIN, HIGH);
+  delayMicroseconds(5);
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setTimeOut(I2C_TIMEOUT_MS);
+}
+
+// Sensor i has stalled: mark it dead (the brain gets -2 for it, not a frozen old value), free the bus, and
+// put it through a hardware reset with its XSHUT pin when that is wired. loop() then starts it again.
+void restartStalled(int i) {
+  stalls[i]++;
+  Serial.printf("# sensor %d: no reading for %lu ms, restarting it (stall #%lu)\n", i,
+                (unsigned long)(millis() - lastSampleMs[i]), (unsigned long)stalls[i]);
+  sensorOk[i] = false;
+  filtered[i] = rawValue[i] = VALUE_SENSOR_ERROR;
+  i2cRecoverBus();
+  if (SENSOR_COUNT > 1 || DRIVE_XSHUT_HIGH_FOR_ONE_SENSOR) {
+    digitalWrite(XSHUT_PINS[i], LOW);  // with several sensors startSensors() raises it again, one at a time
+    delay(10);
+    if (SENSOR_COUNT == 1) {
+      digitalWrite(XSHUT_PINS[i], HIGH);
+      delay(10);  // the VL53L0X boots in about 1.2 ms after XSHUT rises
+    }
+  }
+}
+
 // Brings up one sensor and starts continuous ranging. Returns true when it answers.
 bool beginDebug = false;  // when true the Adafruit library prints why start-up failed
 
@@ -262,6 +309,7 @@ void setup() {
     digitalWrite(XSHUT_PINS[0], HIGH);
   }
   Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setTimeOut(I2C_TIMEOUT_MS);
   delay(300);  // let the USB serial connection and the sensor's power settle
   printBootDiagnostics();
   if (SENSOR_COUNT > 1) {
@@ -272,6 +320,7 @@ void setup() {
   }
   for (int i = 0; i < SENSOR_COUNT; i++) {
     sensorOk[i] = false;
+    stalls[i] = 0;
     filtered[i] = rawValue[i] = VALUE_SENSOR_ERROR;
   }
   beginDebug = true;
@@ -301,8 +350,17 @@ void loop() {
     }
   }
 
-  for (int i = 0; i < SENSOR_COUNT; i++)
-    if (sensorOk[i]) sampleSensor(i);
+  for (int i = 0; i < SENSOR_COUNT; i++) {
+    if (!sensorOk[i]) continue;
+    sampleSensor(i);
+    // Started once is not running for good: a sensor that stops finishing readings is restarted, and is
+    // retried at once rather than after RETRY_MS.
+    if (millis() - lastSampleMs[i] >= STALL_MS) {
+      restartStalled(i);
+      startSensors();
+      lastTryMs = millis();
+    }
+  }
 
   if (now - lastFrameMs >= FRAME_MS) {
     lastFrameMs = now;

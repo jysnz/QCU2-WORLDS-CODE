@@ -6,6 +6,7 @@
 // lists and its robot-function steps (pins, IR sensors, wall relocalisation) are not here.
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include "functions.hpp"
 #include "path_planner.hpp"
 #include "driver_menu.hpp"
 #include "lemlib/api.hpp"
@@ -219,16 +220,14 @@ void startStep(const PlanStep &st) {
                         true);
     break;
   case Motion::SWING_TO_HEADING:
-    chassis.swingToHeading(st.theta, side, st.timeoutMs,
-                           {.direction = dir, .maxSpeed = st.maxSpeed, .minSpeed = st.minSpeed,
-                            .earlyExitRange = st.earlyExit},
-                           true);
+    swingToHeading(st.theta, side, st.timeoutMs, // blocking (see functions.hpp)
+                   {.direction = dir, .maxSpeed = st.maxSpeed, .minSpeed = st.minSpeed,
+                    .earlyExitRange = st.earlyExit});
     break;
   case Motion::SWING_TO_POINT:
-    chassis.swingToPoint(st.x, st.y, side, st.timeoutMs,
-                         {.forwards = st.forwards, .direction = dir, .maxSpeed = st.maxSpeed,
-                          .minSpeed = st.minSpeed, .earlyExitRange = st.earlyExit},
-                         true);
+    swingToPoint(st.x, st.y, side, st.timeoutMs, // blocking (see functions.hpp)
+                 {.forwards = st.forwards, .direction = dir, .maxSpeed = st.maxSpeed,
+                  .minSpeed = st.minSpeed, .earlyExitRange = st.earlyExit});
     break;
   case Motion::MOVE_TO_POINT:
     chassis.moveToPoint(st.x, st.y, st.timeoutMs,
@@ -264,12 +263,12 @@ void formatStepCode(const PlanStep &st, char lines[3][80]) {
     snprintf(lines[2], 80, "   .minSpeed=%.0f, .earlyExitRange=%.2f});", st.minSpeed, st.earlyExit);
     break;
   case Motion::SWING_TO_HEADING:
-    snprintf(lines[0], 80, "chassis.swingToHeading(%.2f, %s, %d,", st.theta, sideLbl, st.timeoutMs);
+    snprintf(lines[0], 80, "swingToHeading(%.2f, %s, %d,", st.theta, sideLbl, st.timeoutMs);
     snprintf(lines[1], 80, "  {.direction=%s, .maxSpeed=%.0f, .minSpeed=%.0f,", dirLbl, st.maxSpeed, st.minSpeed);
     snprintf(lines[2], 80, "   .earlyExitRange=%.2f});", st.earlyExit);
     break;
   case Motion::SWING_TO_POINT:
-    snprintf(lines[0], 80, "chassis.swingToPoint(%.2f, %.2f, %s, %d,", st.x, st.y, sideLbl, st.timeoutMs);
+    snprintf(lines[0], 80, "swingToPoint(%.2f, %.2f, %s, %d,", st.x, st.y, sideLbl, st.timeoutMs);
     snprintf(lines[1], 80, "  {.forwards=%s, .direction=%s, .maxSpeed=%.0f,", fwdLbl, dirLbl, st.maxSpeed);
     snprintf(lines[2], 80, "   .minSpeed=%.0f, .earlyExitRange=%.2f});", st.minSpeed, st.earlyExit);
     break;

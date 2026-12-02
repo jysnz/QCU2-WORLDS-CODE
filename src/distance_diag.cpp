@@ -132,14 +132,33 @@ bool saveOffsets() {
     return true;
 }
 
+// The port is set up for serial once by pros::Serial. If the RS-485 cable is loose when the program starts, or
+// the port drops out (a knock, a static spark) and comes back, it comes back as an unconfigured smart port, and
+// nothing more ever arrives until the program restarts. So a port that has been silent for RESETUP_MS is set
+// up again, every RESETUP_MS until bytes flow. (Doing it on a working port costs nothing: it is never silent.)
+const std::uint32_t RESETUP_MS = 1000;
+
 void readerTask(void *) {
     pros::Serial serial(DISTANCE_PORT, DISTANCE_BAUD);
     char buf[96];
     size_t n = 0;
+    std::uint32_t lastBytes = 0, quietSince = pros::millis();
     while (true) {
+        const std::uint32_t now = pros::millis();
         mtx.take();
-        pump(serial, link, buf, sizeof(buf), n, pros::millis());
+        pump(serial, link, buf, sizeof(buf), n, now);
+        const bool flowing = link.bytes != lastBytes && !link.portError;
+        lastBytes = link.bytes;
         mtx.give();
+        if (flowing) {
+            quietSince = now;
+        } else if (now - quietSince >= RESETUP_MS) {
+            pros::c::serial_enable(DISTANCE_PORT);
+            pros::c::serial_set_baudrate(DISTANCE_PORT, DISTANCE_BAUD);
+            pros::c::serial_flush(DISTANCE_PORT);
+            n = 0; // a line cut off by the drop-out is not finished by the next one
+            quietSince = now;
+        }
         pros::delay(5);
     }
 }
