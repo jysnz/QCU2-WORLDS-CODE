@@ -187,7 +187,53 @@ static void linkReader(void *) {
 // bytes, 6-7 times a second, and over the controller's radio that flood made the controller drop out.
 static const uint32_t kLinkHeartbeatMs = 1000;
 
+// Sample on the link task so rendering and device reads never delay the sticks.
+static std::atomic<bool> motorMonitor{false};
+
+void closeMotorMonitor() {
+    if (motorMonitor.exchange(false)) {
+        publish("RUI|DRIVE|");
+        driverMenuActive = false;
+    }
+}
+
+bool motorMonitorLeaveRequested() {
+    return motorMonitor && driverMenuLeaveRequested();
+}
+
+static std::string motorSnapshot(uint32_t now, uint32_t (&slowSince)[22]) {
+    const pros::AbstractMotor *groups[] = {&left_motor_group, &right_motor_group, &lift, &intake2, &claw_arm};
+    std::string line = "RUI|MOTORS|";
+    for (const auto *group : groups) {
+        if (group != groups[0]) line += '#';
+        for (int i = 0; i < group->size(); ++i) {
+            int port = std::abs(group->get_port(i));
+            double rpm = group->get_actual_velocity(i);
+            int mv = group->get_voltage(i);
+            auto gear = group->get_gearing(i);
+            int rated = gear == pros::MotorGears::blue ? 600 : gear == pros::MotorGears::red ? 100 : 200;
+            char state = 'X';
+            int reading = 0;
+            if (port >= 1 && port <= 21 && std::isfinite(rpm) && mv >= -12000 && mv <= 12000 &&
+                gear != pros::MotorGears::invalid) {
+                reading = std::lround(rpm);
+                double expected = rated * std::abs(mv) / 12000.0;
+                if (std::abs(mv) < 1800) state = std::abs(rpm) < 5 ? 'I' : 'C';
+                else if (std::abs(rpm) >= expected * 0.55) state = 'G';
+                else {
+                    if (!slowSince[port]) slowSince[port] = now;
+                    state = now - slowSince[port] < 500 ? 'A' : std::abs(rpm) < expected * 0.1 ? 'R' : 'S';
+                }
+            }
+            if (port >= 1 && port <= 21 && state != 'A' && state != 'R' && state != 'S') slowSince[port] = 0;
+            line += sf("%s%d,%d,%c", i ? ";" : "", port, reading, state);
+        }
+    }
+    return line;
+}
+
 static void linkWriter(void *) {
+    uint32_t slowSince[22] = {};
     std::string sent;
     uint32_t sentMs = 0;
     while (true) {
@@ -198,6 +244,12 @@ static void linkWriter(void *) {
         if (runlog::sending()) ms = std::max(ms, 500); // a recording is going out: leave it most of the link
         if (!fieldctl::vexnet()) {
             const uint32_t now = pros::millis();
+            if (motorMonitor && s == "RUI|MOTORS|") {
+                s = motorSnapshot(now, slowSince);
+                ms = std::max(ms, 250);
+            } else {
+                std::fill_n(slowSince, 22, 0);
+            }
             if (s != sent || now - sentMs >= kLinkHeartbeatMs) {
                 printf("%s\n", s.c_str());
                 sent = s;
@@ -283,7 +335,7 @@ struct Item {
     const char *label;
     const char *sub;
 };
-enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_TEST, ITEM_LIFT, ITEM_INTAKE, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_COUNT };
+enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_TEST, ITEM_LIFT, ITEM_INTAKE, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_MONITOR, ITEM_COUNT };
 const Item kItems[ITEM_COUNT] = {
     {"DRIVE", "joystick driving"},
     {"PID TUNING", "angular + lateral"},
@@ -294,10 +346,12 @@ const Item kItems[ITEM_COUNT] = {
     {"MOTOR TEMPS", "every motor, live"},
     {"DISTANCE", "sensor check + calibrate"},
     {"ODOM SETUP", "pose, trackers, calibrate"},
+    {"MOTOR MONITOR", "live RPM"},
 };
 const int kGridX0 = 15, kGridX1 = 465, kGridY0 = 58, kRowH = 48, kGap = 4, kCols = 3;
 
 Rect itemRect(int i) {
+    if (i == ITEM_MONITOR) return {306, 12, 463, 42};
     int colW = (kGridX1 - kGridX0 - (kCols - 1) * kGap) / kCols;
     int x0 = kGridX0 + (i % kCols) * (colW + kGap);
     int y0 = kGridY0 + (i / kCols) * (kRowH + kGap);
@@ -312,7 +366,7 @@ void drawHome() {
         frame.fillRoundRect(r.x0, r.y0, r.x0 + 5, r.y1, 3, CYAN);
         const Font &f = frame.textWidth(FONT_MEDIUM, kItems[i].label) <= r.x1 - r.x0 - 32 ? FONT_MEDIUM : FONT_SMALL;
         frame.text(f, r.x0 + 14, r.y0 + 5, kItems[i].label, WHITE);
-        frame.text(FONT_SMALL, r.x0 + 14, r.y1 - 20, kItems[i].sub, GRAY);
+        if (i != ITEM_MONITOR) frame.text(FONT_SMALL, r.x0 + 14, r.y1 - 20, kItems[i].sub, GRAY);
         frame.text(FONT_SMALL, r.x1 - 16, r.y0 + 6, ">", CYAN);
     }
     footer("To leave a tool, hold the top-right corner of this screen for 1 second.", GRAY);
@@ -544,6 +598,7 @@ void runTool(const char *name, void (*tool)()) {
 } // namespace
 
 void driverMenuControl() {
+    closeMotorMonitor();
     driverMenuActive = true;
     startLink();
     pros::delay(100); // let the dashboard task notice and stop drawing
@@ -573,6 +628,16 @@ void driverMenuControl() {
                     if (!inRect(itemRect(i), tx, ty)) continue;
                     redraw = true;
                     switch (i) {
+                    case ITEM_MONITOR:
+                        header("MOTOR MONITOR", "Controller active", false);
+                        frame.text(FONT_MEDIUM, 20, 90, "Live RPM on the laptop", WHITE);
+                        frame.text(FONT_SMALL, 20, 126, "Open Remote Touch to view individual motors.", CYAN);
+                        footer("Hold the top-right corner to return to the driver menu.", GRAY);
+                        frame.present();
+                        remoteLeave = false;
+                        motorMonitor = true;
+                        publish("RUI|MOTORS|");
+                        return;
                     case ITEM_DRIVE:
                         publish("RUI|DRIVE|");
                         driverMenuActive = false;

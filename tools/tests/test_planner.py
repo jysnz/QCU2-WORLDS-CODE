@@ -2063,9 +2063,7 @@ class Blocks(unittest.TestCase):
         for b in route():
             self.assertTrue(pc.block_to_plan_add(b).startswith("PLAN ADD "))
             self.assertTrue(pc.block_code(b))
-        self.assertIn("moveToPointHard(", pc.export_code(route(), START))   # holds the path by default
-        lemlib = [dict(b, holdPath=False) if b["kind"] == "moveToPoint" else b for b in route()]
-        self.assertIn("chassis.moveToPoint", pc.export_code(lemlib, START))
+        self.assertIn("chassis.moveToPoint", pc.export_code(route(), START))
 
     def test_odom_reset_round_trips(self):
         b = pc.new_block("odomReset", odomLeft="NO", maxCorrection=3.5)
@@ -2340,78 +2338,189 @@ class StrictDrives(unittest.TestCase):
                          ("moveToPoint", True, b["contactIn"]))
 
 
-class HardDrive(unittest.TestCase):
-    """moveToPoint holds the path (moveToPointHard): the straight line to the point, fought for."""
+class DriveStraight(unittest.TestCase):
+    """driveStraight: so many inches along the heading it has (brain: driveStraight)."""
 
-    class Shoved(pc.Robot):
-        """Pushed sideways (field x) at `speed` in/s from `t0` to `t1` ms."""
-        def __init__(self, *a, shove=(0, 0, 0.0)):
-            super().__init__(*a)
-            self.ms, self.shove = 0, shove
+    def test_kind_index_matches_the_brain(self):
+        self.assertEqual(pc.KINDS.index("driveStraight"), 22)  # == DRIVE_STRAIGHT in laptop_plan.cpp
+        self.assertNotIn("driveStraight", pc.MOTIONS)           # blocking: no waitUntilDone after it
 
-        def step(self, left, right):
-            super().step(left, right)
-            self.ms += 10
-            if self.shove[0] <= self.ms < self.shove[1]:
-                self.x += self.shove[2] * pc.LOOP_S
+    def test_export_reads_back_and_is_sent(self):
+        for forwards, code in ((True, "driveStraight(8.00, 900, 60);"), (False, "driveStraight(-8.00, 900, 60);")):
+            b = B("driveStraight", distance=8.0, forwards=forwards, timeout=900, maxSpeed=60)
+            self.assertEqual(pc.block_code(b), code)
+            self.assertEqual(pc.parse_auto_line(code), b)
+            f = pc.block_to_plan_add(b).split()[2:]
+            self.assertEqual(len(f), 13)
+            self.assertEqual((int(f[0]), float(f[3]), int(f[5])), (22, 8.0, int(forwards)))
 
-    def drive(self, sim, shove=(0, 0, 0.0), **kw):
-        r = self.Shoved(0.0, 0.0, 0.0, shove=shove)
-        b = pc.new_block("moveToPoint", x=0.0, y=48.0, timeout=4000, **kw)
-        trace, events = [], []
-        if sim is pc.sim_move_to_point_hard:
-            sim(r, b, trace, events=events)
-        else:
-            sim(r, b, trace)
-        return r, trace, events
+    def test_dragging_only_slides_along_the_heading(self):
+        pose = (10.0, 20.0, 90.0)       # facing +x
+        self.assertEqual(pc.straight_to(pose, 22.0, 31.0), (12.0, True))
+        self.assertEqual(pc.straight_to(pose, 2.0, -5.0), (8.0, False))
+        x, y = pc.straight_end(pose, B("driveStraight", distance=8.0, forwards=False))
+        self.assertAlmostEqual(x, 2.0)
+        self.assertAlmostEqual(y, 20.0)
 
-    def test_on_by_default_and_simulated(self):
-        b = pc.new_block("moveToPoint", x=0, y=48)
-        self.assertTrue(b["holdPath"])
-        self.assertTrue(pc.holds_path(b))
-        self.assertFalse(pc.holds_path(dict(b, holdPath=False)))
-        self.assertTrue(pc.holds_path(dict(b, holdPath=False, strict=True)), "strict legs always hold")
+    def test_the_map_goes_straight_along_the_heading(self):
+        for forwards, sign in ((True, 1), (False, -1)):
+            (end, _shape), = pc.simulate([B("driveStraight", distance=12.0, forwards=forwards, timeout=3000)],
+                                         (0.0, 0.0, 90.0))
+            self.assertAlmostEqual(end[0], 12.0 * sign, delta=1.0)
+            self.assertAlmostEqual(end[1], 0.0, delta=0.1)
+            self.assertAlmostEqual(end[2], 90.0, delta=0.5)
 
-    def test_a_clean_drive_ends_on_the_point_without_fighting(self):
-        r, _trace, events = self.drive(pc.sim_move_to_point_hard)
-        self.assertLess(math.hypot(r.x, r.y - 48), 0.5)
-        self.assertFalse([e for e in events if e[0] != "arrived"], events)
 
-    def test_shoved_sideways_it_fights_back_onto_the_line(self):
-        shove = (400, 700, 20.0)
-        r, trace, events = self.drive(pc.sim_move_to_point_hard, shove)
-        self.assertTrue(any(e[0] == "fight" for e in events), events)
-        self.assertLess(abs(r.x), 0.4, "back on the line at the end")
-        lr, ltrace, _ = self.drive(pc.sim_move_to_point, shove)
-        self.assertLess(max(abs(x) for x, _y in trace), max(abs(x) for x, _y in ltrace),
-                        "pushed less far off than lemlib's moveToPoint")
-        self.assertLess(abs(r.x), abs(lr.x))
+class StallReset(unittest.TestCase):
+    """stallReset: drive into a wall until the drive stalls, then setPose there (brain: driveUntilStall)."""
 
-    def test_shoved_at_the_end_it_backs_up_and_goes_in_again(self):
-        r2 = self.Shoved(0.0, 0.0, 0.0, shove=(300, 600, 30.0))
-        b = pc.new_block("moveToPoint", x=0.0, y=24.0, timeout=4000)
-        events = []
-        pc.sim_move_to_point_hard(r2, b, [], events=events)
-        self.assertTrue(any(e[0] == "redo" for e in events), events)
-        self.assertLess(abs(r2.x), 1.0)
-        self.assertLess(abs(r2.y - 24), 0.75)
+    def test_kind_index_matches_the_brain(self):
+        self.assertEqual(pc.KINDS.index("stallReset"), 21)     # == STALL_RESET in laptop_plan.cpp
+        self.assertEqual(pc.KINDS.index("odomReset"), 16)
+        self.assertNotIn("stallReset", pc.MOTIONS)              # blocking: no waitUntilDone after it
 
-    def test_a_chained_drive_hands_over_at_its_exit_range(self):
-        r, _trace, events = self.drive(pc.sim_move_to_point_hard, minSpeed=60, earlyExitRange=6)
-        self.assertAlmostEqual(48 - r.y, 6, delta=0.8)
-        self.assertGreater((r.vl + r.vr) / 2, 20, "still rolling into the next move")
+    def test_plan_add_carries_the_pose_direction_and_speed(self):
+        b = B("stallReset", x=-70.5, y=12.0, theta=270.0, forwards=False, maxSpeed=50, minSpeed=20, timeout=1800,
+              stallMs=300, stallRpm=12)
+        f = pc.block_to_plan_add(b).split()
+        self.assertEqual(f[:2], ["PLAN", "ADD"])
+        self.assertEqual(len(f) - 2, 13)
+        k, x, y, th, ms, fwd, _dir, _side, mx, mn, ex, _lead, drift = f[2:15]
+        self.assertEqual((int(ex), float(drift)), (300, 12.0))  # exit = stall ms, drift = stall rpm
+        self.assertEqual(int(k), 21)
+        self.assertEqual((float(x), float(y), float(th)), (-70.5, 12.0, 270.0))
+        self.assertEqual((int(ms), int(fwd), float(mx), float(mn)), (1800, 0, 50.0, 20.0))
 
-    def test_export_plan_add_and_read_back(self):
-        b = pc.new_block("moveToPoint", x=10, y=20, timeout=1500)
+    def test_new_block_has_a_max_and_a_min_speed(self):
+        b = B("stallReset")
+        self.assertEqual((b["maxSpeed"], b["minSpeed"]), (pc.STALL_RESET_SPEED, pc.STALL_RESET_MIN))
+
+    def test_code_reads_back(self):
+        b = B("stallReset", x=10.0, y=-70.0, theta=180.0, forwards=True, maxSpeed=70, minSpeed=25, timeout=2500,
+              stallMs=250, stallRpm=6.5)
         code = pc.block_code(b)
-        self.assertTrue(code.startswith("moveToPointHard(10.00, 20.00, 1500, {"), code)
-        self.assertEqual(pc.block_to_plan_add(b).split()[8], "2")       # dir slot: hold the path
+        self.assertEqual(code, "driveUntilStall(10.00, -70.00, 180.00, true, 70, 2500, 25, 250, 6.5);")
         self.assertEqual(pc.parse_auto_line(code), b)
-        slow = dict(b, decelRange=8.0, decelSpeed=40)
-        code = pc.block_code(slow)
-        self.assertTrue(code.endswith(", true, 8.00, 40);"), code)
-        self.assertEqual(pc.parse_auto_line(code), slow)
-        plain = dict(b, holdPath=False)
-        self.assertTrue(pc.block_code(plain).startswith("chassis.moveToPoint("))
-        self.assertEqual(pc.block_to_plan_add(plain).split()[8], "0")
-        self.assertEqual(pc.parse_auto_line(pc.block_code(plain)), plain)
+        # a line from before the stall time / rpm reads back with the defaults
+        mid = pc.parse_auto_line("driveUntilStall(10.00, -70.00, 180.00, true, 70, 2500, 25);")
+        self.assertEqual((mid["stallMs"], mid["stallRpm"]), (150, 10.0))
+        # a line written before there was a min speed reads back with the default one
+        old = pc.parse_auto_line("driveUntilStall(10.00, -70.00, 180.00, true, 70, 2500);")
+        self.assertEqual((old["maxSpeed"], old["minSpeed"]), (70.0, pc.STALL_RESET_MIN))
+
+    def test_simulation_ends_on_the_reset_pose_and_carries_on_from_it(self):
+        reset = B("stallReset", x=-48.0, y=-70.0, theta=0.0, forwards=False)
+        sim = pc.simulate([reset, B("moveToPoint", x=-48.0, y=-40.0)], START)
+        self.assertEqual(sim[0][0], (-48.0, -70.0, 0.0))
+        trace = sim[0][1][1]
+        self.assertLess(trace[-2][1], START[1])              # it backed toward the wall first
+        end = sim[1][0]
+        self.assertAlmostEqual(end[1], -40.0, delta=1.5)
+
+    def test_time_estimate_counts_the_drive(self):
+        times = []
+        pc.simulate([B("stallReset", x=-48.0, y=-70.0, theta=0.0, forwards=False)], START, times=times)
+        moving, still = pc.step_seconds(B("stallReset"), times[0])
+        self.assertGreater(moving, 0.3)
+        self.assertEqual(still, 0.0)
+
+    def test_flip_mirrors_the_reset_pose(self):
+        self.assertIn("stallReset", pc.HAS_POINT)
+        self.assertIn("stallReset", pc.HAS_HEADING)
+
+
+class PlanCopy(unittest.TestCase):
+    def test_copy_name_is_free(self):
+        self.assertEqual(pc.copy_name("hapon", {"hapon"}), "hapon_copy")
+        self.assertEqual(pc.copy_name("hapon", {"hapon", "hapon_copy"}), "hapon_copy2")
+        self.assertEqual(pc.copy_name("hapon_copy2", {"hapon", "hapon_copy", "hapon_copy2"}), "hapon_copy3")
+        self.assertEqual(pc.copy_name("My Plan", set()), "my_plan_copy")
+
+    def test_plan_json_keeps_the_saved_format(self):
+        blocks = [B("moveToPoint", x=1.0, y=2.0)]
+        data = pc.plan_json([0, 0, 90], blocks, [(0, 0), (1, 2, "straight"), (3, 4, "curve", 45.0)])
+        self.assertEqual(data["start"], [0, 0, 90])
+        self.assertEqual(data["blocks"], [pc.without_view(b) for b in blocks])
+        self.assertEqual(data["waypoints"], [[0, 0, "curve"], [1, 2, "straight"], [3, 4, "curve", 45.0]])
+
+
+
+class SavedResetPoses(unittest.TestCase):
+    """The stall reset's poses, measured once and kept by name in tools/reset_poses.json."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "reset_poses.json")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def test_no_file_is_no_poses(self):
+        self.assertEqual(pc.load_reset_poses(self.path), {})
+
+    def test_save_load_replace_delete_keeping_the_order(self):
+        pc.save_reset_pose("  left wall ", (-70.0, 12.5, -90.0), self.path)
+        pc.save_reset_pose("back wall", (0.0, -70.0, 180.0), self.path)
+        self.assertEqual(pc.load_reset_poses(self.path),
+                         {"left wall": (-70.0, 12.5, 270.0), "back wall": (0.0, -70.0, 180.0)})
+        pc.save_reset_pose("left wall", (-69.5, 12.5, 270.0), self.path)
+        poses = pc.load_reset_poses(self.path)
+        self.assertEqual(list(poses), ["left wall", "back wall"])
+        self.assertEqual(poses["left wall"], (-69.5, 12.5, 270.0))
+        pc.delete_reset_pose("left wall", self.path)
+        pc.delete_reset_pose("not there", self.path)
+        self.assertEqual(list(pc.load_reset_poses(self.path)), ["back wall"])
+
+    def test_a_name_is_needed(self):
+        with self.assertRaises(ValueError):
+            pc.save_reset_pose("   ", (0, 0, 0), self.path)
+
+    def test_bad_entries_are_skipped_and_a_broken_file_is_not_overwritten(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write('{"ok": [1, 2, 3], "short": [1, 2], "text": ["a", 2, 3], "flag": [true, 2, 3]}')
+        self.assertEqual(pc.load_reset_poses(self.path), {"ok": (1.0, 2.0, 3.0)})
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        with self.assertRaises(ValueError):
+            pc.load_reset_poses(self.path)
+        with self.assertRaises(ValueError):
+            pc.save_reset_pose("x", (0, 0, 0), self.path)
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{not json")
+
+    def test_a_block_knows_which_saved_pose_it_is_set_to(self):
+        poses = {"a": (1.0, 2.0, 0.0), "b": (-70.0, 12.0, 270.0)}
+        self.assertEqual(pc.reset_pose_name(B("stallReset", x=-70.0, y=12.0, theta=-90.0), poses), "b")
+        self.assertEqual(pc.reset_pose_name(B("stallReset", x=1.0, y=2.0, theta=359.98), poses), "a")
+        self.assertIsNone(pc.reset_pose_name(B("stallReset", x=1.0, y=2.5, theta=0.0), poses))
+
+
+class SavedStartPoses(unittest.TestCase):
+    """Start poses, kept by name in their own file (tools/start_poses.json)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.starts = os.path.join(self.dir, "start_poses.json")
+        self.resets = os.path.join(self.dir, "reset_poses.json")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def test_kept_apart_from_the_reset_poses(self):
+        with patch.object(pc, "START_POSES_PATH", self.starts), \
+                patch.object(pc, "RESET_POSES_PATH", self.resets):
+            pc.save_start_pose("red left", (-60.0, -36.0, 90.0))
+            pc.save_reset_pose("left wall", (-70.0, 12.0, 270.0))
+            self.assertEqual(pc.load_start_poses(), {"red left": (-60.0, -36.0, 90.0)})
+            self.assertEqual(pc.load_reset_poses(), {"left wall": (-70.0, 12.0, 270.0)})
+            pc.delete_start_pose("red left")
+            self.assertEqual(pc.load_start_poses(), {})
+            self.assertEqual(list(pc.load_reset_poses()), ["left wall"])
+
+    def test_a_start_pose_is_matched_by_its_numbers(self):
+        poses = {"red left": (-60.0, -36.0, 90.0)}
+        self.assertEqual(pc.saved_pose_name([-60, -36, 90], poses), "red left")
+        self.assertEqual(pc.saved_pose_name((-60.02, -36.0, 450.0), poses), "red left")
+        self.assertIsNone(pc.saved_pose_name((-60.0, -36.0, 91.0), poses))

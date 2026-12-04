@@ -27,29 +27,39 @@ bool swingToHeading(float theta, lemlib::DriveSide lockedSide, int timeoutMs,
 bool swingToPoint(float x, float y, lemlib::DriveSide lockedSide, int timeoutMs,
                   lemlib::SwingToPointParams params = {}, bool (*cancelled)() = nullptr);
 
-// A moveToPoint that holds the straight line from where it starts to (x, y), and fights to stay on it.
-// LemLib's moveToPoint chases the point (knocked aside, it heads for the point from wherever it is, and in
-// its last 7.5 in it stops steering); this keeps steering back onto the line all the way in. When something
-// hits it -- holds it up, pushes it off the line, jolts it -- it fights: stiffer steering, an integral that
-// pushes back against a steady shove, and power that climbs to full while it is held up (for up to 1.5 s
-// without progress). If it reaches the point more than 1 in off the line it backs up along it and drives in
-// again. The motors HOLD while it drives, so a stopped robot resists being pushed.
-// Same parameters and async / chassis.isInMotion() / chassis.cancelMotion() behaviour as chassis.moveToPoint
-// (minSpeed + earlyExitRange chain into the next motion). decelRange > 0: no faster than decelSpeed for the
-// last decelRange inches. The run log says when it was hit and how far off the line it ended.
-void moveToPointHard(float x, float y, int timeoutMs, lemlib::MoveToPointParams params = {}, bool async = true,
-                     float decelRange = 0, float decelSpeed = 127);
+// Drives `inches` (negative = backwards) straight along the heading it starts with: distance from the forward
+// tracking wheel, heading held on the IMU. Unlike moveToPoint it never arcs. Blocking. False when it did
+// not get the distance (out of time, held up, cancelled).
+bool driveStraight(float inches, int timeoutMs, float maxSpeed = 80, bool (*cancelled)() = nullptr);
+
+// Turns in place to heading `theta` (the angular controller's gains from main.cpp) and, with `hold`, drives
+// both sides a little against any creep forwards / backwards from the spot it started on, so odometry has to
+// be right. It cannot stop a sideways slide. The run log records how far it ended from that spot, with or
+// without hold, so the two can be compared. Blocking. False on a timeout or when cancelled.
+bool turnHold(float theta, int timeoutMs, float maxSpeed = 127, bool hold = true, bool (*cancelled)() = nullptr);
 
 // A moveToPoint that does not stop until it is at (x, y) (within 1.5 in, or the earlyExitRange of a chained
-// one). Go to matchload and Shoot at goal drive with it. Each leg is a moveToPointHard (holds the line, fights
-// what hits it). When it is held up for good (1.5 s without progress) it has
-// stalled: it backs off 4 in, faces the point and goes again; from the second stall it goes round, via a
+// one). Go to matchload and Shoot at goal drive with it. Each leg is a chassis.moveToPoint. When it makes no
+// progress for 0.4 s it has stalled: it backs off 4 in, faces the point and goes again; from the second stall it goes round, via a
 // point 8 in to one side (then the other). It gives up after 4 stalls or 3x timeoutMs (at least
 // timeoutMs + 3 s), or when `cancelled` says so, and returns false.
 // contactIn > 0: a leg meant to press against something (into the matchload, into a goal) -- stalling
 // within that many inches of the point counts as arrived. Blocking.
 bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParams params = {},
                        float contactIn = 0, bool (*cancelled)() = nullptr);
+
+// Drives to (x, y) on odometry (forwards or backwards), steering at it, at maxSpeed, slowing to minSpeed over
+// the last stretch, and keeps pushing at minSpeed -- past (x, y) if need be -- until it stalls against
+// something: a wall, a field element (the drive motors slow to a stall OR the odometry stops moving). Near
+// (x, y) it holds the reset heading theta, square to the wall. Then it pushes on briefly so it squares up, and
+// calls that spot (x, y, theta): chassis.setPose(x, y, theta). No stall within timeoutMs, a stall too far from
+// (x, y) to be that wall, or cancelled: the odometry is left alone and it returns false. Blocking; a LemLib
+// motion while it runs (it waits for one already running, and chassis.cancelMotion() stops it). The run log
+// records why it stopped and the pose before and after. Stalled = the drive motors slower than stallRpm, or the
+// odometry not moving, for stallMs in a row. More tuning: the WALL_* constants above driveUntilStall in
+// functions.cpp.
+bool driveUntilStall(float x, float y, float theta, bool forwards = true, float maxSpeed = 60, int timeoutMs = 2000,
+                     float minSpeed = 30, int stallMs = 150, float stallRpm = 10, bool (*cancelled)() = nullptr);
 
 void drivetrainReset();
 bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed = 127,

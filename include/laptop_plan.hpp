@@ -16,7 +16,8 @@
 //   ROBOT HOME [x y th]                home the lift and arm; with a pose, also reset the plan and pose
 // Brain -> laptop:  RUI|PLANNER|<status 0 idle 1 running 2 done 3 cancelled>|<block>|<count>|<x>|<y>|<th>|<x,y;x,y;..>
 //
-// The runner supports chassis motions, waits, pose, lift levels, claw, homing and pin pickup.
+// The runner supports chassis motions, waits, pose, lift levels, claw, homing and pin pickup, and the stall
+// reset (k 21: drive at `max` -- forwards per `fwd` -- until it stalls on a wall, then setPose(x, y, th)).
 void laptopPlanScreen();
 
 // Called by the USB link reader for every line it does not handle itself; ignores lines that are not planner

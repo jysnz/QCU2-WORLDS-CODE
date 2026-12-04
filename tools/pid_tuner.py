@@ -39,9 +39,9 @@ SAVING THE RESULT
     Gains only live in the brain's RAM until they're written into
     src/main.cpp, so:
     Copy as C++       the two lemlib::ControllerSettings lines with the
-                      current gains (the other parameters -- windup,
-                      exit ranges, slew -- are kept as main.cpp has them),
-                      to the clipboard and a window.
+                      current gains and any edited OTHER SETTINGS (windup,
+                      exit ranges, slew: unedited ones are kept as main.cpp
+                      has them), to the clipboard and a window.
     Write to main.cpp rewrites those two lines in src/main.cpp in place,
                       after asking.
     Save / Load       the gains as JSON (tools/gains/*.json), to keep a
@@ -62,6 +62,8 @@ import re
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+
+from lift_tuner import Tooltip
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAIN_CPP = os.path.join(HERE, "..", "src", "main.cpp")
@@ -93,6 +95,57 @@ TESTS = ((("Turn 90", 0), ("Turn 180", 1), ("Turn -90", 2)),
          (("Drive 24in", 0), ("Drive 48in", 1), ("Back 24in", 2)))
 UNITS = ("deg", "in")
 DIGIT_STEPS = (2, 1, 0, -1, -2, -3)       # digitExp values L1/L2 walk through
+
+# the rest of a ControllerSettings line, after kP kI kD: (index in the line, name). The brain's protocol
+# only carries the three gains, so these are edited here and go into main.cpp.
+OTHER_PARAMS = ((3, "windupRange"), (4, "smallError"), (5, "smallErrorTimeout"),
+                (6, "largeError"), (7, "largeErrorTimeout"), (8, "slew"))
+
+PARAM_TIPS = {
+    "kP": "How hard it pushes toward the target.\n\nToo low: slow, or stops short.\n"
+          "Too high: overshoots or oscillates.",
+    "kI": "Builds up power over time to remove a small leftover error.\n\nKeep 0 unless it keeps "
+          "stopping short. Too high: overshoot and slow wobbling.",
+    "kD": "Brakes as it closes in on the target.\n\nRaise it to stop overshoot.\n"
+          "Too high: jitters or crawls in.",
+    "windupRange": "kI only builds up while the error is inside this range (lateral: inches, angular: "
+                   "degrees). 0 = no limit.\n\nMatters only when kI is not 0.",
+    "smallError": "How close counts as arrived (lateral: inches, angular: degrees).\n\nSmaller: more "
+                  "accurate, but takes longer to finish.",
+    "smallErrorTimeout": "How long, in ms, it must stay within smallError before the motion ends."
+                         "\n\nLonger: better settled, but slower.",
+    "largeError": "A looser backup range (lateral: inches, angular: degrees), for when it cannot get "
+                  "within smallError.\n\nKeep it bigger than smallError.",
+    "largeErrorTimeout": "How long, in ms, it must stay within largeError before the motion gives up "
+                         "waiting and ends.\n\nKeep it longer than smallErrorTimeout.",
+    "slew": "Limits how fast motor power may change each 10 ms. 0 = off.\n\nLower: gentler, less "
+            "wheel slip and jerk. Higher: snappier.",
+}
+
+
+class ScreenTooltip(Tooltip):
+    """A Tooltip that goes above its widget when there is no room for it below."""
+
+    def show(self):
+        super().show()
+        if not self.win:
+            return
+        self.win.update_idletasks()
+        box = self.win.winfo_children()[0]          # the window itself has no size until it is shown
+        w, h = box.winfo_reqwidth(), box.winfo_reqheight()
+        x = max(0, min(self.widget.winfo_rootx() + 8, self.widget.winfo_screenwidth() - w))
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        if y + h > self.widget.winfo_screenheight() - 40:       # 40: the taskbar
+            y = self.widget.winfo_rooty() - h - 6
+        self.win.withdraw()             # Windows ignores a move made while it is first being shown
+        self.win.wm_geometry(f"+{x}+{y}")
+        self.win.deiconify()
+
+
+def add_tip(name, *widgets):
+    for widget in widgets:
+        ScreenTooltip(widget, f"{name}\n\n{PARAM_TIPS[name]}")
+
 
 GRAPH_W, GRAPH_H = 640, 340
 GRAPH_PAD_L, GRAPH_PAD_R, GRAPH_PAD_T, GRAPH_PAD_B = 46, 12, 22, 22
@@ -151,14 +204,18 @@ def read_controller_lines():
     return out
 
 
-def controller_code(gains):
+def controller_code(gains, others=None):
     """gains = {"angular": [p, i, d], "lateral": [p, i, d]} -> the two C++
-    lines, with everything but kP/kI/kD as main.cpp has it."""
+    lines, with everything else as main.cpp has it, except what `others`
+    ({(mode name, index in the line): value}) replaces."""
     base = read_controller_lines()
     lines = []
     for name, mode in (("lateral_controller", "lateral"), ("angular_controller", "angular")):
         vals = list(base[name])
         vals[0:3] = gains[mode]
+        for (m, i), v in (others or {}).items():
+            if m == mode:
+                vals[i] = v
         lines.append(f"lemlib::ControllerSettings {name}({', '.join(f'{v:g}' for v in vals)});")
     return "\n".join(lines) + "\n"
 
@@ -168,7 +225,7 @@ def write_controller_lines(code):
     with the ones in `code` (as controller_code() makes it). Returns None
     on success, else the reason it couldn't. Shared with auto_pid_tuner.py."""
     try:
-        src = open(MAIN_CPP, encoding="utf-8").read()
+        src = open(MAIN_CPP, encoding="utf-8", newline="").read()
     except OSError as e:
         return str(e)
     new = src
@@ -265,14 +322,16 @@ class PidTunerWindow(tk.Toplevel):
                 row = tk.Frame(card, bg=CARD, highlightthickness=1, highlightbackground=CARD)
                 row.pack(fill="x", padx=8, pady=1)
                 self.rowFrames[(mode, gain)] = row
-                tk.Label(row, text=GAIN_NAMES[gain], width=3, anchor="w", bg=CARD, fg=GRAY,
-                         font=("Consolas", 11)).pack(side="left", padx=(4, 2))
+                label = tk.Label(row, text=GAIN_NAMES[gain], width=3, anchor="w", bg=CARD, fg=GRAY,
+                                 font=("Consolas", 11))
+                label.pack(side="left", padx=(4, 2))
                 var = tk.StringVar(value="0.000")
                 ent = tk.Entry(row, textvariable=var, width=9, font=("Consolas", 12),
                                bg="#0f1218", fg=WHITE, insertbackground=WHITE, relief="flat",
                                highlightthickness=1, highlightbackground=AXIS,
                                highlightcolor=CYAN, justify="right")
                 ent.pack(side="left", padx=2, ipady=2)
+                add_tip(GAIN_NAMES[gain], label, ent)
                 ent.bind("<Return>", lambda e, m=mode, g=gain: self.setFromEntry(m, g))
                 ent.bind("<FocusIn>", lambda e, m=mode, g=gain: self.onEntryFocus(m, g))
                 ent.bind("<FocusOut>", lambda e, m=mode, g=gain: self.onEntryBlur(m, g))
@@ -349,6 +408,75 @@ class PidTunerWindow(tk.Toplevel):
         self.results.tag_config("ok", foreground=CYAN)
         self.results.tag_config("bad", foreground=RED)
         self.results.tag_config("dim", foreground=GRAY)
+        self._buildOthers(right)
+
+    def _buildOthers(self, parent):
+        card = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=AXIS)
+        card.pack(fill="x", pady=(6, 0))
+        head = tk.Frame(card, bg=CARD)
+        head.pack(fill="x", padx=8, pady=(4, 0))
+        tk.Label(head, text="OTHER SETTINGS", bg=CARD, fg=WHITE,
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        self._btn(head, "Reload", self.loadOthers, width=8)
+        self.othersStatus = tk.Label(head, text="", bg=CARD, fg=GRAY, font=("Segoe UI", 8))
+        self.othersStatus.pack(side="left", padx=8)
+        grid = tk.Frame(card, bg=CARD)
+        grid.pack(fill="x", padx=8, pady=(2, 6))
+        self.otherVars, self.otherLoaded = {}, {}
+        # two settings side by side per row, so the window still fits a laptop screen
+        for col in (0, 3):
+            for mode in range(2):
+                tk.Label(grid, text=MODES[mode], bg=CARD, fg=MODE_COLORS[mode],
+                         font=("Segoe UI", 8, "bold")).grid(row=0, column=col + 1 + mode)
+        for n, (i, name) in enumerate(OTHER_PARAMS):
+            row, col = 1 + n % 3, 3 * (n // 3)
+            label = tk.Label(grid, text=name, bg=CARD, fg=GRAY, font=("Consolas", 10))
+            label.grid(row=row, column=col, sticky="w", padx=(0 if col == 0 else 24, 8))
+            add_tip(name, label)
+            for mode in range(2):
+                var = self.otherVars[(MODES[mode], i)] = tk.StringVar()
+                ent = tk.Entry(grid, textvariable=var, width=7, font=("Consolas", 11), bg="#0f1218",
+                               fg=WHITE, insertbackground=WHITE, relief="flat", highlightthickness=1,
+                               highlightbackground=AXIS, highlightcolor=CYAN, justify="right")
+                ent.grid(row=row, column=col + 1 + mode, padx=2, pady=1)
+                add_tip(name, ent)
+        self.loadOthers()
+
+    def loadOthers(self):
+        """The boxes as src/main.cpp has them now."""
+        base = read_controller_lines()
+        ok = all(any(base[mode + "_controller"]) for mode in MODES)     # all zeros: not read
+        for (mode, i), var in self.otherVars.items():
+            var.set(f"{base[mode + '_controller'][i]:g}" if ok else "")
+        self.otherLoaded = {k: v.get() for k, v in self.otherVars.items()} if ok else {}
+        self.othersStatus.config(
+            text="from main.cpp -- not sent live: Write to main.cpp, then rebuild and upload" if ok
+            else "couldn't read the controller lines in main.cpp", fg=GRAY if ok else RED)
+
+    def editedOthers(self):
+        """{(mode name, index): value} for the boxes changed since loading. ValueError names a
+        box that doesn't hold a number of 0 or more."""
+        out = {}
+        for key, was in self.otherLoaded.items():
+            text = self.otherVars[key].get().strip()
+            if text == was:
+                continue
+            try:
+                v = float(text)
+            except ValueError:
+                v = -1.0
+            if not (math.isfinite(v) and v >= 0):
+                raise ValueError(f"{key[0]} {dict(OTHER_PARAMS)[key[1]]}: enter a number, 0 or more.")
+            out[key] = v
+        return out
+
+    def _code(self, title):
+        """The two lines with everything in the window, or None after saying what is wrong."""
+        try:
+            return controller_code(self.currentGains(), self.editedOthers())
+        except ValueError as err:
+            messagebox.showerror(title, str(err), parent=self)
+            return None
 
     def _btn(self, parent, text, cmd, width=None, fg=WHITE):
         b = tk.Button(parent, text=text, command=cmd, width=width, bg="#22222B", fg=fg,
@@ -752,7 +880,9 @@ class PidTunerWindow(tk.Toplevel):
         return out
 
     def copyCode(self):
-        code = controller_code(self.currentGains())
+        code = self._code("Copy as C++")
+        if code is None:
+            return
         self.clipboard_clear()
         self.clipboard_append(code)
         win = tk.Toplevel(self)
@@ -764,8 +894,9 @@ class PidTunerWindow(tk.Toplevel):
                  anchor="w").pack(fill="x")
 
     def writeMainCpp(self):
-        gains = self.currentGains()
-        code = controller_code(gains)
+        code = self._code("Write to main.cpp")
+        if code is None:
+            return
         if not messagebox.askyesno("Write to main.cpp",
                                    f"Replace the two lemlib::ControllerSettings lines in\n"
                                    f"{os.path.normpath(MAIN_CPP)}\nwith:\n\n{code}",
@@ -775,6 +906,7 @@ class PidTunerWindow(tk.Toplevel):
         if err:
             messagebox.showerror("Write to main.cpp", err, parent=self)
             return
+        self.loadOthers()
         self.runStatus.config(text="main.cpp updated -- rebuild and upload to make it stick",
                               fg=GREEN)
 

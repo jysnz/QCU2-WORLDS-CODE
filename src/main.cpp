@@ -96,7 +96,7 @@ pros::MotorGroup chassisRight(reversedPorts(left_motor_group), pros::MotorGears:
 lemlib::Drivetrain drivetrain(&chassisLeft, &chassisRight, TRACK_WIDTH, lemlib::Omniwheel::NEW_325, DRIVE_RPM, 2);
 lemlib::OdomSensors sensors(&verticalTracking, nullptr, &horizontalTracking, nullptr, &imu);
 lemlib::ControllerSettings lateral_controller(40, 0, 313, 3, 1, 100, 3, 500, 20);
-lemlib::ControllerSettings angular_controller(13, 0, 90, 0, 1, 100, 3, 500, 0);
+lemlib::ControllerSettings angular_controller(9.5, 0.001, 90, 0, 1, 100, 3, 500, 0);
 lemlib::ExpoDriveCurve throttle_curve(3, 10, 1.019);
 lemlib::ExpoDriveCurve steer_curve(3, 10, 1.019);
 
@@ -143,6 +143,7 @@ void initialize() {
 }
 
 void opcontrol() {
+    closeMotorMonitor();
     runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
     driverMenuRequested = false;
     trackingCalibrationClose();
@@ -165,9 +166,10 @@ void opcontrol() {
         driverMenuControl();
         driverMenuRequested = false;
     }
-    jawheadControl([] { return driverMenuRequested.exchange(false) && driverMenuAvailable(); });
+    jawheadControl([] { return (driverMenuRequested.exchange(false) || motorMonitorLeaveRequested()) && driverMenuAvailable(); });
 }
 void autonomous() {
+    closeMotorMonitor();
     driverMenuRequested = false;
     if (pros::competition::is_autonomous()) driverMenuActive = false;
     trackingCalibrationClose();
@@ -178,6 +180,7 @@ void autonomous() {
 }
 
 void disabled() {
+    closeMotorMonitor();
     runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
     driverMenuRequested = false;
     driverMenuActive = false;

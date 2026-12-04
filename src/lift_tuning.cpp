@@ -39,6 +39,7 @@
 #include "functions.hpp"
 #include "motors.hpp"
 #include "pros/rtos.hpp"
+#include "run_log.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
@@ -62,16 +63,16 @@ static void defaultTuning(LiftTuning &t) {
     t.startPosition = 0.0;
     t.forwardLimit = 1714.4;
     t.comboCount = 2;
-    t.combos[0] = {"armstall_up", 3, {{0, 4, 1, 100, 700, 0, 0, 0}, {0, 6, 3, 100, 500, 0, 0, 0}, {0, 4, 1, 100, 500, 3, 0, 0}}};
+    t.combos[0] = {"armstall_up", 3, {{0, 4, 1, 100, 700, 3, 0, 0}, {0, 6, 3, 100, 500, 0, 0, 0}, {0, 4, 1, 100, 500, 3, 0, 0}}};
     t.combos[1] = {"arm_stall_d", 3, {{0, 4, 0, 100, 200, 0, 0, 0}, {0, 6, 4, 100, 500, 0, 0, 0}, {0, 4, 0, 100, 500, 3, 0, 0}}};
     t.levelCount = 7;
     t.levels[0] = {"Level1", 0.0, -1, -1.0, -1};
     t.levels[1] = {"Level2", 709.6, -1, 338.8, -1};
     t.levels[2] = {"Level3", 1238.4, -1, 862.0, -1};
     t.levels[3] = {"Level4", 1721.0, -1, 1424.6, -1};
-    t.levels[4] = {"Level5", 359.4, 0, 32.4, -1};
-    t.levels[5] = {"Level6", 967.2, 0, 645.0, -1};
-    t.levels[6] = {"Level7", 1443.2, 0, 1190.0, -1};
+    t.levels[4] = {"Level5", 460.8, 0, 32.4, -1};
+    t.levels[5] = {"Level6", 944.2, 0, 740.8, -1};
+    t.levels[6] = {"Level7", 1430.6, 0, 1206.8, -1};
     t.actionCount = 0;
     t.intakeCount = 0;
     // LIFT-TUNING-END
@@ -236,6 +237,14 @@ static uint32_t targetSetMs = 0;
 static int arrivalCombo = -1; // plays when the lift gets to targetAngle
 static bool releaseOnArrival = false; // going to a drop position: the claw opens there
 static const double ARRIVED_DEG = 8.0;
+// A drop (lowering the pin onto the goal) whose lift stops going down before the drop angle -- the pin is
+// sitting on the goal, holding the lift up -- still lets go: stopped = moved less than DROP_STALL_DEG in
+// DROP_STALL_MS, after DROP_STALL_GRACE_MS and at least DROP_MIN_TRAVEL_DEG below where the drop began. (A lift
+// that never comes down at all, or is still moving when the time runs out, keeps the claw shut.)
+static const double DROP_STALL_DEG = 2.0;
+static const uint32_t DROP_STALL_MS = 150;
+static const uint32_t DROP_STALL_GRACE_MS = 200;
+static const double DROP_MIN_TRAVEL_DEG = 10.0;
 
 // Where a list of steps has got to.
 struct Playback {
@@ -368,11 +377,12 @@ static void startCombo(int comboIdx, uint32_t nowMs) {
 
 // === The arm on the high stages ==============================================
 // A level whose scoring combo is the arm-stall-UP combo (Level5, Level6, Level7) is an arm-up stage: the arm
-// stalls up WHILE the lift drives there, instead of after it arrives. Going from there to any other level, the
+// stalls up WHILE the lift drives there (ARM_UP_DELAY_MS after it sets off), instead of after it arrives. Going from there to any other level, the
 // arm stalls DOWN, also while the lift moves. (Drop positions leave the arm as it is.) The two combos are found
 // by name, so renaming either in the lift tuner switches this off.
 static const char *const ARM_UP_COMBO = "armstall_up";
 static const char *const ARM_DOWN_COMBO = "arm_stall_d";
+static constexpr uint32_t ARM_UP_DELAY_MS = 300; // going to Level5-7: the lift gets this head start on the arm
 static std::atomic<uint32_t> armRun{0};  // the arm combo playing now: starting another stops the one before
 static std::atomic<int> armPlaying{0};   // arm combos still running on their own task
 static std::atomic<bool> armIsUp{false}; // the last arm combo started was the stall up
@@ -392,15 +402,16 @@ static bool isArmUpLevel(const LiftLevel &l) {
     return up >= 0 && l.combo == up;
 }
 
-// Plays combo idx on its own task, alongside whatever the lift is doing. (Caller holds mtx.)
-static void startArmCombo(int idx, bool up) {
+// Plays combo idx on its own task, alongside whatever the lift is doing, starting delayMs from now.
+// (Caller holds mtx.)
+static void startArmCombo(int idx, bool up, uint32_t delayMs = 0) {
     if (idx < 0 || idx >= cfg.comboCount || cfg.combos[idx].stepCount == 0) return;
     const uint32_t run = ++armRun;
     armIsUp = up;
     auto cb = std::make_shared<LiftCombo>(cfg.combos[idx]);
     armPlaying++;
-    pros::Task([cb, run] {
-        Playback play = newPlayback(cb->steps, pros::millis());
+    pros::Task([cb, run, delayMs] {
+        Playback play = newPlayback(cb->steps, pros::millis() + delayMs);
         while (armRun == run) { // a newer arm combo takes over: this one stops starting steps
             const uint32_t nowMs = pros::millis();
             mtx.take();
@@ -418,7 +429,7 @@ static void startArmCombo(int idx, bool up) {
 // stalls up for this level, so its combo must not play again on arrival. (Caller holds mtx.)
 static bool armForLevel(const LiftLevel &l) {
     if (isArmUpLevel(l)) {
-        startArmCombo(l.combo, true);
+        startArmCombo(l.combo, true, ARM_UP_DELAY_MS);
         return true;
     }
     if (armIsUp) startArmCombo(comboNamed(ARM_DOWN_COMBO), false);
@@ -783,11 +794,37 @@ static void runLevelBlocking(int idx, bool toDrop, int timeoutMs, bool releaseOn
     targetActive = false; // this call waits for the lift itself; liftTuningStep() has nothing to do
     lift.move_absolute(angle, 200);
     mtx.give();
-    uint32_t start = pros::millis();
-    while (std::fabs(liftPositionDeg() - angle) > ARRIVED_DEG && pros::millis() - start < static_cast<uint32_t>(std::max(0, timeoutMs))) pros::delay(10);
-    // At the drop position the claw opens, before the drop steps. Not after a timeout (wrong place).
-    if (toDrop && releaseOnArrival && std::fabs(liftPositionDeg() - angle) <= ARRIVED_DEG)
+    const uint32_t start = pros::millis();
+    const double from = liftPositionDeg();
+    const bool goingDown = toDrop && from > angle + ARRIVED_DEG;
+    double stillPos = from;     // where the lift last moved from ...
+    uint32_t stillSince = start; // ... and when
+    bool stalledOnGoal = false;
+    for (;;) {
+        const double pos = liftPositionDeg();
+        const uint32_t now = pros::millis();
+        if (std::fabs(pos - angle) <= ARRIVED_DEG) break;
+        if (now - start >= static_cast<uint32_t>(std::max(0, timeoutMs))) break;
+        if (std::fabs(pos - stillPos) >= DROP_STALL_DEG) stillPos = pos, stillSince = now;
+        if (goingDown && now - start >= DROP_STALL_GRACE_MS && now - stillSince >= DROP_STALL_MS &&
+            pos <= from - DROP_MIN_TRAVEL_DEG) {
+            stalledOnGoal = true; // the pin is down on the goal: the lift cannot go lower
+            break;
+        }
+        pros::delay(10);
+    }
+    // At the drop position the claw opens, before the drop steps -- also when the pin came to rest on the goal
+    // above it. Not after a timeout with the lift still up / moving (wrong place).
+    const double reached = liftPositionDeg();
+    const bool arrived = std::fabs(reached - angle) <= ARRIVED_DEG;
+    if (toDrop && releaseOnArrival && (arrived || stalledOnGoal))
         setClawPiston(true); // ON = open: let go
+    if (toDrop)
+        runlog::event("drop %s: lift %.0f -> %.0f deg (drop at %.0f) in %d ms: %s", cfg.levels[idx].name, from,
+                      reached, angle, int(pros::millis() - start),
+                      arrived         ? "there, claw opened"
+                      : stalledOnGoal ? "stopped on the goal above it, claw opened"
+                                      : "NOT there in time, claw kept shut");
     if (cb.stepCount > 0) liftPlayCombo(cb.steps, cb.stepCount, false);
     if (armStarted) waitArm(8000); // done when the lift AND the arm are there
 }
@@ -802,6 +839,33 @@ void liftRunLevel(int idx, bool toDrop, bool async, int timeoutMs) {
     asyncLevelRuns++; // before the task starts, so a wait straight after this call sees it
     pros::Task([=] {
         runLevelBlocking(idx, toDrop, timeoutMs);
+        asyncLevelRuns--;
+    });
+}
+
+static void runAngleBlocking(double requested, int timeoutMs) {
+    mtx.take();
+    const double angle = std::clamp(requested, double(LIFT_FLOOR_DEG), double(cfg.forwardLimit));
+    curLevel = -1; // not at a scoring level: shootToGoal() has nothing to drop from
+    targetActive = false;
+    arrivalCombo = -1;
+    releaseOnArrival = false;
+    lift.move_absolute(angle, 200);
+    mtx.give();
+    const uint32_t start = pros::millis();
+    while (std::fabs(liftPositionDeg() - angle) > ARRIVED_DEG &&
+           pros::millis() - start < static_cast<uint32_t>(std::max(0, timeoutMs)))
+        pros::delay(10);
+}
+
+void liftRunAngle(double angle, bool async, int timeoutMs) {
+    if (!async) {
+        runAngleBlocking(angle, timeoutMs);
+        return;
+    }
+    asyncLevelRuns++; // before the task starts, so a wait straight after this call sees it
+    pros::Task([=] {
+        runAngleBlocking(angle, timeoutMs);
         asyncLevelRuns--;
     });
 }
@@ -847,7 +911,7 @@ void liftDropAtLevel(int idx, bool async) {
 // LIFT-COMBO-FUNCS-BEGIN
 void combo_armstall_up(bool async) {
     static const LiftStep steps[] = {
-        {0, 4, 1, 100, 700, 0, 0, 0},  // Claw arm: Backward 100 rpm for 700 ms
+        {0, 4, 1, 100, 700, 3, 0, 0},  // Claw arm: Backward 100 rpm until it stalls
         {0, 6, 3, 100, 500, 0, 0, 0},  // Lift-arm orientation: Extend
         {0, 4, 1, 100, 500, 3, 0, 0},  // Claw arm: Backward 100 rpm until it stalls
     };

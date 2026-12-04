@@ -150,283 +150,305 @@ bool swingToPoint(float x, float y, lemlib::DriveSide lockedSide, int timeoutMs,
 }
 
 namespace {
-// ── hard drive: a moveToPoint that holds the straight line and fights to stay on it ──
-// LemLib's moveToPoint chases the point: knocked aside, it heads for the point from wherever it is (a new
-// line), and in its last 7.5 in it stops steering. This holds the LINE from where the move began to the point.
-// Every 10 ms it steers at a spot HARD_LOOK_IN further along the line (so a robot pushed sideways is pulled
-// back onto it), and its speed is a PD on the distance left along the line.
-// When something hits it -- it is held up (moving far slower than it is driven), pushed off the line, or
-// jolted (the IMU) -- it FIGHTS: it steers back at a spot only HARD_FIGHT_LOOK_IN ahead with stiffer gains,
-// an integral on being off the line pushes back against a steady shove, and while it is held up its power
-// climbs to full. It gives up after HARD_GIVE_UP_MS without progress (a wall does not move). A stopping move
-// that comes to its point more than HARD_REDO_OFF_IN off the line (shoved near the end: a tank drive cannot
-// step sideways) backs up along the line and drives in again.
-// tools/planner_core.py (sim_move_to_point_hard) simulates exactly this: keep the two in step.
-constexpr float HARD_LOOK_IN = 10;         // steers at a point this far along the line ahead of it
-constexpr float HARD_FIGHT_LOOK_IN = 3;    // ... this far while fighting (back onto the line sooner)
-constexpr float HARD_KP = 30;              // power per inch still to go
-constexpr float HARD_LAG_S = 0.10f;        // the drive lags: it plans from where it will be by then (the D term)
-constexpr float HARD_MIN = 14;             // power that keeps it moving at the end
-constexpr float HARD_SLEW = 20;            // power it may add per 10 ms (LemLib's lateral slew)
-constexpr float HARD_TURN_KP = 3;          // turn power per degree off
-constexpr float HARD_TURN_KD = 14;         // ... per degree of change in 10 ms
-constexpr float HARD_TURN_MAX = 90;
-constexpr float HARD_TURN_FIRST_DEG = 60;  // further off than this it turns on the spot before driving on
-constexpr float HARD_DONE_IN = 0.3f;       // a stopping move brakes once it will come to rest this close
-constexpr float HARD_ARRIVED_IN = 0.75f;   // ... and drives again if it comes to rest further off than this
-constexpr float HARD_DONE_SPEED = 4;       // done braking below this speed (in/s) when it will stop close enough,
-constexpr float HARD_COAST_S = 0.12f;      // ... reckoning it rolls on this long at that speed
-constexpr float HARD_PUSHED_IN = 1.0f;     // this far off the line = pushed
-constexpr float HARD_BLOCKED = 0.4f;       // moving at under this share of the speed it is driven at ...
-constexpr uint32_t HARD_BLOCKED_MS = 120;  // ... for this long = held up
-constexpr float HARD_EXPECT_TAU_S = 0.15f; // how fast the expected speed follows the power
-constexpr float HARD_JOLT_G = 1.5f;        // the IMU feeling this much (flat, in g) = hit; a hard start or stop stays under
-constexpr uint32_t HARD_FIGHT_MS = 600;    // it keeps fighting this long after the last sign of a hit
-constexpr float HARD_FIGHT_TURN = 2.0f;    // steering gains are this much stiffer while fighting
-constexpr float HARD_KI_LINE = 3.0f;       // degrees of extra steer per inch-second off the line, while fighting
-constexpr float HARD_KI_LINE_MAX = 25;     // ... at most
-constexpr float HARD_PUSH_RATE = 400;      // power per second added while held up
-constexpr uint32_t HARD_GIVE_UP_MS = 1500; // this long without 0.5 in (or 3 deg) of progress: blocked for good
-constexpr uint32_t HARD_CONTACT_MS = 250;  // a contact drive held up this long within contactIn has arrived
-constexpr float HARD_REDO_OFF_IN = 1.0f;   // it came to its point further off the line than this: ...
-constexpr float HARD_REDO_BACK_IN = 8;     // ... back up this far along the line (at least 4x the miss), go again
-constexpr int HARD_REDOS = 2;              // ... at most this many times
-// full speed in in/s: 450 rpm on 3.25 in wheels (src/main.cpp DRIVE_RPM); the motors are green (200 rpm)
-constexpr float HARD_VMAX = 450.0f / 60.0f * 3.14159265f * 3.25f;
-constexpr float HARD_MOTOR_RPM = 200;
+constexpr float MOTOR_RPM = 200; // the drive motors are green
 
 // LemLib's motion queue (requestMotionStart / endMotion / motionRunning are protected). Holding it makes
-// the hard drive a LemLib motion: chassis.isInMotion() is true while it runs, a moveToPoint started after
-// it waits its turn, and chassis.cancelMotion() stops it.
+// a drive of our own a LemLib motion: chassis.isInMotion() is true while it runs, a moveToPoint started
+// after it waits its turn, and chassis.cancelMotion() stops it.
 struct MotionGate : lemlib::Chassis {
   static void start() { (chassis.*&MotionGate::requestMotionStart)(); }
   static void end() { (chassis.*&MotionGate::endMotion)(); }
   static bool running() { return chassis.*&MotionGate::motionRunning; }
   static void travelled(float in) { chassis.*&MotionGate::distTraveled = in; }
 };
+} // namespace
 
-enum class Hard { Arrived, Contact, Exited, Stalled, Out };
+// ── turn and hold position ──
+bool turnHold(float theta, int timeoutMs, float maxSpeed, bool hold, bool (*cancelled)()) {
+  // turn: as lemlib's angular_controller in main.cpp, so it turns like the usual turnToHeading
+  constexpr float TURN_KP = 9.5f;      // turn power per degree to go
+  constexpr float TURN_KD = 90;        // ... per degree of change in 10 ms
+  constexpr float TURN_MIN = 12;       // power that still turns it
+  // hold: against the creep along the way the robot faces
+  constexpr float HOLD_KP = 8;         // drive power per inch crept. Wobbles: lower it. Still creeps: raise it
+  constexpr float HOLD_KD = 40;        // ... per inch of change in 10 ms
+  constexpr float HOLD_MAX = 30;       // never more than this: the turn comes first
+  constexpr float HOLD_DEADBAND = 0.2f; // in: closer than this is held
+  constexpr float HOLD_GIVE_UP = 12;   // in: this far off is bad odometry, not creep: stop correcting
+  constexpr float DONE_DEG = 1.0f, DONE_RATE_DEG = 0.2f; // settled: this close, changing less than this per 10 ms
+  constexpr float DONE_IN = 0.5f;      // ... and back this close to the spot ...
+  constexpr uint32_t DONE_MS = 100;    // ... for this long
+  constexpr uint32_t CREEP_MS = 400;   // on the heading this long: done, wherever it is
+  constexpr float degrees = 57.2957795f;
 
-struct HardLeg {
-  float x, y;                 // the point
-  float fromX, fromY;         // where the line starts
-  bool forwards;
-  float maxSpeed, minSpeed, earlyExit, contactIn, decelRange, decelSpeed;
-};
-
-// The line's direction (from `from` to the point; along the heading when the move is too short to have one).
-void hardLineDir(const HardLeg &l, const lemlib::Pose &p, float &ux, float &uy) {
-  const float len = std::hypot(l.x - l.fromX, l.y - l.fromY);
-  if (len > 0.5f) {
-    ux = (l.x - l.fromX) / len, uy = (l.y - l.fromY) / len;
-  } else {
-    const float h = (p.theta + (l.forwards ? 0.0f : 180.0f)) / 57.2957795f;
-    ux = std::sin(h), uy = std::cos(h);
-  }
-}
-
-// One drive along a line. `endBy` is the millis() it must be done by. Gated: stops when the motion is cancelled.
-Hard hardLeg(const HardLeg &l, uint32_t endBy, bool (*cancelled)(), float &travelled) {
-  constexpr float deg = 57.2957795f;
-  const float sgn = l.forwards ? 1.0f : -1.0f;
-  const float top = std::clamp(std::fabs(l.maxSpeed), 1.0f, 127.0f);
-  const float minS = std::clamp(std::fabs(l.minSpeed), 0.0f, top);
-  const float exitR = std::fabs(l.earlyExit);
-  const bool chained = minS > 0 && exitR > 0;
-  lemlib::Pose p = chassis.getPose();
-  float ux, uy;
-  hardLineDir(l, p, ux, uy);
-
-  // rolling in from a chained move: start from the speed it already has
-  const float vFwd = float(chassisLeft.get_actual_velocity() + chassisRight.get_actual_velocity()) / 2 /
-                     HARD_MOTOR_RPM * HARD_VMAX;
-  const float th0 = p.theta / deg;
-  float v = vFwd * (std::sin(th0) * ux + std::cos(th0) * uy); // along the line, toward the point (in/s)
-  if (!std::isfinite(v)) v = 0;
-  float outPrev = std::isfinite(vFwd) ? std::clamp(sgn * vFwd / HARD_VMAX * 127, 0.0f, 127.0f) : 0.0f;
-  float vExp = v, prevHerr = 0, lineI = 0, push = 0;
-  bool havePrev = false, brakedLast = false;
-  uint32_t blockedMs = 0, fightUntil = 0, progAt = pros::millis(), prevAt = progAt;
-  bool fightingEver = false;
-  float progAlong = NAN, progTh = p.theta, px = p.x, py = p.y;
-
+  MotionGate::start();
+  if (!MotionGate::running()) return false; // every motion was cancelled
+  const uint32_t began = pros::millis();
+  const float top = std::clamp(std::fabs(maxSpeed), TURN_MIN, 127.0f);
+  const lemlib::Pose start = chassis.getPose();
+  float prevErr = 0, prevFwd = 0;
+  uint32_t onHeadingAt = 0, settledAt = 0;
+  bool onHeading = false, settled = false, ok = false;
   for (bool first = true;; first = false) {
     if (!first) pros::delay(10);
     const uint32_t now = pros::millis();
-    p = chassis.getPose();
-    if ((cancelled && cancelled()) || !MotionGate::running()) return Hard::Out;
-    if (int32_t(endBy - now) <= 0) return Hard::Out;
-    const float dt = std::max<uint32_t>(1, now - prevAt) / 1000.0f;
-    prevAt = now;
-    if (!first) {
-      const float step = (p.x - px) * ux + (p.y - py) * uy;
-      travelled += std::fabs(step);
-      MotionGate::travelled(travelled);
-      v = 0.5f * v + 0.5f * step / dt;
-    }
-    px = p.x, py = p.y;
-    const float along = (l.x - p.x) * ux + (l.y - p.y) * uy; // still to go along the line
-    const float off = (p.x - l.x) * uy - (p.y - l.y) * ux;   // + = right of the line
-    const float goAhead = along - v * HARD_LAG_S;
-    if (std::isnan(progAlong)) progAlong = along;
-    if (chained && along <= exitR) return Hard::Exited;
-
-    // held up: driven at a speed it is not making
-    if (std::fabs(vExp) > 8 && v * std::copysign(1.0f, vExp) < HARD_BLOCKED * std::fabs(vExp))
-      blockedMs += 10;
-    else
-      blockedMs = 0;
-    const bool blocked = blockedMs >= HARD_BLOCKED_MS;
-    if (l.contactIn > 0 && along <= l.contactIn && blockedMs >= HARD_CONTACT_MS) {
-      runlog::event("hard drive pressed on at %.1f in short of (%.1f, %.1f)", along, l.x, l.y);
-      return Hard::Contact;
-    }
-    // jolted: something hit it (the IMU reads in g; driving itself stays well under this)
-    const pros::imu_accel_s_t a = imu.get_accel();
-    const float jolt = (std::isfinite(a.x) && std::isfinite(a.y)) ? std::hypot(float(a.x), float(a.y)) : 0.0f;
-    const bool hit = jolt > HARD_JOLT_G && !brakedLast;
-    if (blocked || std::fabs(off) > HARD_PUSHED_IN || hit) {
-      if (int32_t(now - fightUntil) > 0)
-        runlog::event("hard drive hit at (%.1f, %.1f), %.1f in out: %s -- fighting", p.x, p.y, along,
-                      blocked ? "held up" : hit ? "jolted" : "pushed off the line");
-      fightUntil = now + HARD_FIGHT_MS;
-      fightingEver = true;
-    }
-    const bool fighting = int32_t(fightUntil - now) >= 0 && fightingEver;
-    if (along < progAlong - 0.5f || std::fabs(wrap180(p.theta - progTh)) > 3) {
-      progAlong = along, progTh = p.theta, progAt = now;
-    } else if (now - progAt >= HARD_GIVE_UP_MS) {
-      runlog::event("hard drive blocked %.1f in short of (%.1f, %.1f): gave up fighting", along, l.x, l.y);
-      return Hard::Stalled;
-    }
-
-    if (!chained && goAhead <= HARD_DONE_IN && along > -HARD_ARRIVED_IN) {
-      // brake; done once it is still and will stop close enough (else the next loops drive it in)
-      if (std::fabs(v) < HARD_DONE_SPEED && std::fabs(along - v * HARD_COAST_S) <= HARD_ARRIVED_IN) return Hard::Arrived;
-      vExp = 0, blockedMs = 0, havePrev = false, outPrev = 0;
-      chassisLeft.brake();
-      chassisRight.brake();
-      brakedLast = true;
-      continue;
-    }
-    brakedLast = false;
-
-    // steering: at a spot further along the line (pulls it back onto the line)
-    const float look = fighting ? HARD_FIGHT_LOOK_IN : HARD_LOOK_IN;
-    const float cx = l.x + ux * (look - along), cy = l.y + uy * (look - along);
-    if (fighting) {
-      const float lim = HARD_KI_LINE_MAX / HARD_KI_LINE;
-      lineI = std::clamp(lineI + off * dt, -lim, lim);
-    } else {
-      lineI *= 0.98f;
-    }
-    const float aim = std::atan2(cx - p.x, cy - p.y) * deg + (l.forwards ? 0.0f : 180.0f) - HARD_KI_LINE * lineI;
-    const float herr = wrap180(aim - p.theta);
-    const float gain = fighting ? HARD_FIGHT_TURN : 1.0f;
-    const float dErr = havePrev ? herr - prevHerr : 0.0f;
-    prevHerr = herr, havePrev = true;
-    const float turnMax = fighting ? 127.0f : HARD_TURN_MAX;
-    const float turn = std::clamp(gain * (HARD_TURN_KP * herr + HARD_TURN_KD * dErr), -turnMax, turnMax);
-
-    // speed: a PD on what is left along the line
-    float cap = top;
-    if (l.decelRange > 0 && along < l.decelRange) cap = std::min(cap, std::fabs(l.decelSpeed));
-    float want = HARD_KP * goAhead + std::copysign(HARD_MIN, goAhead);
-    if (chained) want = std::max(want, minS);
-    want = std::clamp(want, -cap, cap);
-    if (std::fabs(want) > std::fabs(outPrev) + HARD_SLEW) want = std::copysign(std::fabs(outPrev) + HARD_SLEW, want);
-    outPrev = want;
-    if (blocked && fighting) push = std::min(127.0f, push + HARD_PUSH_RATE * dt);
-    else push *= 0.9f;
-    float drive = want + std::copysign(push, want);
-    drive = std::fabs(herr) < HARD_TURN_FIRST_DEG ? drive * std::max(0.0f, std::cos(herr / deg)) : 0.0f;
-    float throttle = sgn * std::clamp(drive, -127.0f, 127.0f);
-    if (std::fabs(throttle) + std::fabs(turn) > 127) // the steering comes first
-      throttle = std::copysign(std::max(0.0f, 127 - std::fabs(turn)), throttle);
-    vExp += (sgn * throttle / 127 * HARD_VMAX - vExp) * dt / HARD_EXPECT_TAU_S;
-    chassisLeft.move(int(std::lround(throttle + turn)));
-    chassisRight.move(int(std::lround(throttle - turn)));
-  }
-}
-
-// The whole hard drive (the caller holds the motion gate): the leg, and the redos when it came in off the line.
-Hard hardDrive(float x, float y, int timeoutMs, const lemlib::MoveToPointParams &params, float contactIn,
-               bool (*cancelled)(), float decelRange, float decelSpeed) {
-  const uint32_t began = pros::millis();
-  const uint32_t endBy = began + uint32_t(std::max(0, timeoutMs));
-  const lemlib::Pose s = chassis.getPose();
-  const HardLeg leg{x, y, s.x, s.y, params.forwards, params.maxSpeed, params.minSpeed, params.earlyExitRange,
-                    contactIn, decelRange, decelSpeed};
-  const bool chained = std::fabs(params.minSpeed) > 0 && std::fabs(params.earlyExitRange) > 0;
-  const auto leftMode = chassisLeft.get_brake_mode(0), rightMode = chassisRight.get_brake_mode(0);
-  chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD); // stopped, it resists being pushed
-  chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
-  float travelled = 0;
-  Hard r = hardLeg(leg, endBy, cancelled, travelled);
-  for (int redo = 0; redo < HARD_REDOS && !chained && (r == Hard::Arrived || r == Hard::Contact); redo++) {
+    if ((cancelled && cancelled()) || !MotionGate::running() || int(now - began) >= timeoutMs) break;
     const lemlib::Pose p = chassis.getPose();
-    float ux, uy;
-    hardLineDir(leg, p, ux, uy);
-    const float off = (p.x - x) * uy - (p.y - y) * ux;
-    if (std::fabs(off) <= HARD_REDO_OFF_IN) break;
-    // came to its point off the line: back up along the line, then drive in again
-    const float along = (x - p.x) * ux + (y - p.y) * uy, back = std::max(HARD_REDO_BACK_IN, 4 * std::fabs(off));
-    runlog::event("hard drive came in %.1f in off the line: backing up %.0f in to go again", off, back);
-    const HardLeg out{x - ux * (along + back), y - uy * (along + back), p.x, p.y, !params.forwards,
-                      std::min(std::fabs(params.maxSpeed), 80.0f), 0, 0, 0, 0, 0};
-    if (hardLeg(out, endBy, cancelled, travelled) == Hard::Out) { r = Hard::Out; break; }
-    r = hardLeg(leg, endBy, cancelled, travelled);
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.theta)) break;
+    const float err = wrap180(theta - p.theta);
+    const float dErr = first ? 0.0f : err - prevErr;
+    prevErr = err;
+    // how far it has crept along the way it faces now (+: ahead of the spot)
+    const float dx = p.x - start.x, dy = p.y - start.y;
+    const float fwd = dx * std::sin(p.theta / degrees) + dy * std::cos(p.theta / degrees);
+    const float dFwd = first ? 0.0f : fwd - prevFwd;
+    prevFwd = fwd;
+
+    float turn = TURN_KP * err + TURN_KD * dErr;
+    if (std::fabs(err) <= DONE_DEG) turn = 0;
+    else if (std::fabs(dErr) < DONE_RATE_DEG && std::fabs(turn) < TURN_MIN) turn = std::copysign(TURN_MIN, err);
+    float drive = 0;
+    if (hold && std::fabs(fwd) > HOLD_DEADBAND && std::hypot(dx, dy) < HOLD_GIVE_UP)
+      drive = std::clamp(-HOLD_KP * fwd - HOLD_KD * dFwd, -std::min(HOLD_MAX, top / 2), std::min(HOLD_MAX, top / 2));
+    turn = std::clamp(turn, -(top - std::fabs(drive)), top - std::fabs(drive));
+    chassisLeft.move(int(std::lround(std::clamp(drive + turn, -127.0f, 127.0f))));
+    chassisRight.move(int(std::lround(std::clamp(drive - turn, -127.0f, 127.0f))));
+
+    const bool facing = std::fabs(err) <= DONE_DEG && std::fabs(dErr) < DONE_RATE_DEG;
+    if (facing && !onHeading) onHeadingAt = now;
+    onHeading = facing;
+    const bool there = facing && (!hold || std::fabs(fwd) <= DONE_IN);
+    if (there && !settled) settledAt = now;
+    settled = there;
+    if ((settled && now - settledAt >= DONE_MS) || (onHeading && now - onHeadingAt >= CREEP_MS)) {
+      ok = true;
+      break;
+    }
   }
+  const auto leftMode = chassisLeft.get_brake_mode(0), rightMode = chassisRight.get_brake_mode(0);
+  chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  chassisLeft.brake();
+  chassisRight.brake();
+  pros::delay(80);
   chassisLeft.set_brake_mode_all(leftMode);
   chassisRight.set_brake_mode_all(rightMode);
-  if (chained) {
-    chassisLeft.move(0); // like LemLib: the next motion takes over the speed
-    chassisRight.move(0);
+  chassisLeft.move(0);
+  chassisRight.move(0);
+  const lemlib::Pose end = chassis.getPose();
+  runlog::event("hold turn to %.1f (hold %s): %s, %.1f deg off, moved x %.2f y %.2f in, %d ms", theta,
+                hold ? "on" : "off", ok ? "done" : "not finished", wrap180(theta - end.theta), end.x - start.x,
+                end.y - start.y, int(pros::millis() - began));
+  MotionGate::end();
+  return ok;
+}
+
+// ── drive straight ──
+// Drives `inches` (negative = backwards) along the heading it starts with: the forward tracking wheel
+// measures the distance, the IMU holds the heading. It never steers at a point, so it cannot arc.
+// tools/planner_core.py (sim_drive_straight) stands in for it on the map.
+extern lemlib::TrackingWheel verticalTracking;
+
+bool driveStraight(float inches, int timeoutMs, float maxSpeed, bool (*cancelled)()) {
+  constexpr float POWER_PER_IN = 9;    // drive power per inch still to go (lower: gentler stop)
+  constexpr float MIN_POWER = 14;      // power that still moves it
+  constexpr float SLEW = 8;            // power it may gain per 10 ms (no wheelie, no slip)
+  constexpr float LAG_S = 0.08f;       // the drive lags: it plans the stop from where it will be by then
+  constexpr float TURN_KP = 3;         // turn power per degree off the starting heading
+  constexpr float TURN_KD = 14;        // ... per degree of change in 10 ms
+  constexpr float TURN_MAX = 40;
+  constexpr float DONE_IN = 0.3f;
+  constexpr uint32_t STALL_MS = 500;   // under STALL_IN of travel in this long: held up, give up
+  constexpr float STALL_IN = 0.3f;
+
+  MotionGate::start();
+  if (!MotionGate::running()) return false; // every motion was cancelled
+  const uint32_t began = pros::millis();
+  const float sgn = inches < 0 ? -1.0f : 1.0f;
+  const float goal = std::fabs(inches);
+  const float top = std::clamp(std::fabs(maxSpeed), MIN_POWER, 127.0f);
+  const float heading = chassis.getPose().theta;
+  const float zero = verticalTracking.getDistanceTraveled();
+  float out = 0, done = 0, prevDone = 0, vel = 0, prevErr = 0, progress = 0;
+  uint32_t progressAt = began, last = began;
+  bool arrived = false;
+  const char *why = "out of time";
+  for (bool first = true;; first = false) {
+    if (!first) pros::delay(10);
+    const uint32_t now = pros::millis();
+    if ((cancelled && cancelled()) || !MotionGate::running()) { why = "cancelled"; break; }
+    if (int(now - began) >= timeoutMs) break;
+    done = sgn * (verticalTracking.getDistanceTraveled() - zero); // inches covered the way it is going
+    if (!std::isfinite(done)) { why = "no tracking wheel reading"; break; }
+    const float dt = std::max<uint32_t>(1, now - last) / 1000.0f;
+    last = now;
+    if (!first) vel = 0.5f * vel + 0.5f * (done - prevDone) / dt;
+    prevDone = done;
+    MotionGate::travelled(std::fabs(done));
+    const float left = goal - done - std::max(0.0f, vel) * LAG_S;
+    if (left <= DONE_IN) { arrived = true; why = "done"; break; }
+    if (std::fabs(done - progress) > STALL_IN) progress = done, progressAt = now;
+    else if (now - progressAt >= STALL_MS) { why = "held up"; break; }
+    out = std::min({top, POWER_PER_IN * left + MIN_POWER, out + SLEW});
+    const float err = wrap180(heading - chassis.getPose().theta);
+    const float turn = std::clamp(TURN_KP * err + (first ? 0.0f : TURN_KD * (err - prevErr)), -TURN_MAX, TURN_MAX);
+    prevErr = err;
+    const float drive = sgn * std::min(out, 127 - std::fabs(turn)); // the steering comes first
+    chassisLeft.move(int(std::lround(drive + turn)));
+    chassisRight.move(int(std::lround(drive - turn)));
+  }
+  const auto leftMode = chassisLeft.get_brake_mode(0), rightMode = chassisRight.get_brake_mode(0);
+  chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  chassisLeft.brake();
+  chassisRight.brake();
+  pros::delay(80);
+  chassisLeft.set_brake_mode_all(leftMode);
+  chassisRight.set_brake_mode_all(rightMode);
+  chassisLeft.move(0);
+  chassisRight.move(0);
+  runlog::event("straight %.1f in: %s, went %.1f, heading %.1f off, %d ms", inches, why,
+                sgn * (verticalTracking.getDistanceTraveled() - zero),
+                wrap180(heading - chassis.getPose().theta), int(pros::millis() - began));
+  MotionGate::travelled(-1);
+  MotionGate::end();
+  return arrived;
+}
+
+// ── drive until stall, then reset the odometry ──
+// It drives to the reset point (x, y) on odometry -- steering at it, so it still goes there when it starts off
+// line or a little off course -- at maxSpeed, slowing to minSpeed over the last WALL_SLOW_IN. Within WALL_AIM_IN
+// of the point it stops steering at the point (the way to a point you are on is undefined) and holds the reset
+// heading `theta` instead, square to the wall. It keeps pushing at minSpeed, past the point if need be, until
+// it stalls; odometry was off by however far that is, and setPose(x, y, theta) puts that right.
+// STALL RESET TUNING. After WALL_STALL_GRACE_MS of getting going, EITHER of these counts as stalled:
+//   1. the drive motors: turning slower than `stallRpm` (the average of both sides, rpm) for `stallMs` in a row
+//      (the wheels are stopped by the wall);
+//   2. the odometry: the tracked pose moving less than WALL_ODOM_STILL_IN (and turning less than
+//      WALL_ODOM_STILL_DEG) in `stallMs` (the robot is not going anywhere -- also when the drive wheels slip
+//      and keep spinning against the wall).
+// stallMs and stallRpm are parameters (the planner's "stalled for (ms)" and "stall below (rpm)"). For scale: the
+// drive turns power / 127 * 200 rpm (green motors) -- min speed 30 -> 47 rpm on the carpet, near 0 on the wall.
+// Stalls too early (on the carpet, before the wall): lower stallRpm / WALL_ODOM_STILL_IN, or raise stallMs.
+// Pushes on the wall too long before it calls it: raise stallRpm / lower stallMs.
+// A stall further than WALL_MAX_MISS_IN from (x, y) is not the wall it was sent to (a robot, a goal in the way):
+// the odometry is left alone then. Once stalled it pushes on at WALL_SETTLE_POWER for WALL_SETTLE_MS so it sits
+// square on the wall before the pose is set.
+// tools/planner_core.py (the stallReset block, sim_stall_reset) writes and simulates calls to this: keep the
+// two in step.
+constexpr uint32_t WALL_STALL_GRACE_MS = 300;       // ignore the start: the drive is still spinning up
+constexpr float WALL_ODOM_STILL_IN = 0.25f;         // 2. odometry moving less than this (in) ...
+constexpr float WALL_ODOM_STILL_DEG = 2.0f;         //    ... and turning less than this (deg), for stallMs
+constexpr float WALL_SLOW_IN = 12;                  // slows from maxSpeed to minSpeed over this many in before (x, y)
+constexpr float WALL_AIM_IN = 6;                    // closer than this: holds the reset heading, not the point
+constexpr float WALL_TURN_KP = 2.5f;                // turn power per degree off where it is heading for
+constexpr float WALL_TURN_MAX = 60;
+constexpr float WALL_TURN_FIRST_DEG = 45;           // further off than this: turns on the spot before driving on
+constexpr float WALL_SLEW = 15;                     // drive power it may gain per 10 ms (no wheelie)
+constexpr float WALL_MAX_MISS_IN = 12;              // a stall further than this from (x, y) is not that wall
+constexpr float WALL_SETTLE_POWER = 25;             // pushed on this hard once stalled ...
+constexpr uint32_t WALL_SETTLE_MS = 150;            // ... for this long, to square up on the wall
+
+bool driveUntilStall(float x, float y, float theta, bool forwards, float maxSpeed, int timeoutMs, float minSpeed,
+                     int stallMs, float stallRpm, bool (*cancelled)()) {
+  constexpr float deg = 57.2957795f;
+  const uint32_t stallFor = uint32_t(std::clamp(stallMs, 20, 5000));  // stalled this long = stalled
+  const float stallBelow = std::max(0.0f, stallRpm);                   // the motors slower than this = stalled
+  MotionGate::start();
+  if (!MotionGate::running()) return false; // every motion was cancelled
+  const uint32_t began = pros::millis();
+  const uint32_t endBy = began + uint32_t(std::max(0, timeoutMs));
+  const float sgn = forwards ? 1.0f : -1.0f;
+  const float maxP = std::clamp(std::fabs(maxSpeed), 10.0f, 127.0f);
+  const float minP = std::clamp(std::fabs(minSpeed), 10.0f, maxP);
+  const auto leftMode = chassisLeft.get_brake_mode(0), rightMode = chassisRight.get_brake_mode(0);
+  chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+
+  const lemlib::Pose start = chassis.getPose();
+  runlog::event("stall reset: to (%.1f, %.1f) %s at %.0f..%.0f, stall = under %.0f rpm for %d ms, from "
+                "(%.1f, %.1f, %.1f)", x, y, forwards ? "forwards" : "backwards", maxP, minP, stallBelow,
+                int(stallFor), start.x, start.y, start.theta);
+  lemlib::Pose still = start; // where the odometry last moved (or turned) from ...
+  uint32_t stillAt = began;   // ... and when
+  uint32_t slowMs = 0;        // how long the motors have been under the stall velocity
+  float out = 0;              // drive power, slewed
+  bool stalled = false;
+  for (bool first = true;; first = false) {
+    if (!first) pros::delay(10);
+    const uint32_t now = pros::millis();
+    if ((cancelled && cancelled()) || !MotionGate::running() || int32_t(endBy - now) <= 0) break;
+    const lemlib::Pose p = chassis.getPose();
+    const float dx = x - p.x, dy = y - p.y, dist = std::hypot(dx, dy);
+    // where it heads: at the point while it is further than WALL_AIM_IN, then the reset heading
+    const bool aiming = dist > WALL_AIM_IN;
+    const float aim = aiming ? std::atan2(dx, dy) * deg + (forwards ? 0.0f : 180.0f) : theta;
+    const float err = wrap180(aim - p.theta);
+    // how far it still has to go to the point along the way it is going (< 0: past it, the wall is further on)
+    const float th = p.theta / deg;
+    const float ahead = aiming ? dist : sgn * (dx * std::sin(th) + dy * std::cos(th));
+    const float power = minP + (maxP - minP) * std::clamp(ahead / WALL_SLOW_IN, 0.0f, 1.0f);
+    out = std::min(power, out + WALL_SLEW);
+    const float drive = std::fabs(err) < WALL_TURN_FIRST_DEG ? out * std::cos(err / deg) : 0.0f;
+    const float turn = std::clamp(WALL_TURN_KP * err, -WALL_TURN_MAX, WALL_TURN_MAX);
+    const float left = sgn * drive + turn, right = sgn * drive - turn;
+    chassisLeft.move(int(std::lround(std::clamp(left, -127.0f, 127.0f))));
+    chassisRight.move(int(std::lround(std::clamp(right, -127.0f, 127.0f))));
+    // 2. the odometry: has it moved (or turned) since `still`? (counted through the grace too, so a robot that
+    //    never gets going is caught as soon as the grace ends)
+    if (std::hypot(p.x - still.x, p.y - still.y) >= WALL_ODOM_STILL_IN ||
+        std::fabs(wrap180(p.theta - still.theta)) >= WALL_ODOM_STILL_DEG)
+      still = p, stillAt = now;
+    if (now - began < WALL_STALL_GRACE_MS) continue;
+    // 1. the drive motors, against what they are driven at
+    const float rpm = float(std::fabs(chassisLeft.get_actual_velocity()) + std::fabs(chassisRight.get_actual_velocity())) / 2;
+    const float wantRpm = (std::fabs(left) + std::fabs(right)) / 2 / 127.0f * MOTOR_RPM;
+    slowMs = (std::isfinite(rpm) && wantRpm > 0 && rpm < stallBelow) ? slowMs + 10 : 0;
+    const bool odomStill = now - stillAt >= stallFor;
+    if (slowMs >= stallFor || odomStill) {
+      const char *why = slowMs >= stallFor && odomStill ? "motors and odometry stopped"
+                        : odomStill                          ? "odometry stopped"
+                                                             : "motors stopped";
+      runlog::event("stall reset: %s %.1f in from (%.1f, %.1f) (motors %.0f of %.0f rpm)", why, dist, x, y, rpm,
+                    wantRpm);
+      if (dist > WALL_MAX_MISS_IN) {
+        runlog::event("stall reset: stalled %.1f in from the reset point -- not that wall, odometry left alone",
+                      dist);
+        break;
+      }
+      stalled = true;
+      break;
+    }
+  }
+
+  if (stalled) { // push on gently so it squares up on the wall, then call this spot (x, y, theta)
+    for (uint32_t t = 0; t < WALL_SETTLE_MS && !(cancelled && cancelled()); t += 10) {
+      chassisLeft.move(int(sgn * WALL_SETTLE_POWER));
+      chassisRight.move(int(sgn * WALL_SETTLE_POWER));
+      pros::delay(10);
+    }
+  }
+  chassisLeft.brake();
+  chassisRight.brake();
+  pros::delay(20);
+  chassisLeft.set_brake_mode_all(leftMode);
+  chassisRight.set_brake_mode_all(rightMode);
+  chassisLeft.move(0);
+  chassisRight.move(0);
+
+  const lemlib::Pose was = chassis.getPose();
+  const int took = int(pros::millis() - began);
+  if (stalled) {
+    chassis.setPose(x, y, theta);
+    runlog::event("stall reset after %d ms: (%.1f, %.1f, %.1f) -> (%.1f, %.1f, %.1f)", took, was.x, was.y,
+                  was.theta, x, y, theta);
   } else {
-    chassisLeft.brake(); // a moment in HOLD so it does not roll off its point
-    chassisRight.brake();
-    chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
-    chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
-    pros::delay(40);
-    chassisLeft.set_brake_mode_all(leftMode);
-    chassisRight.set_brake_mode_all(rightMode);
-    chassisLeft.move(0);
-    chassisRight.move(0);
+    runlog::event("stall reset: no reset after %d ms, odometry left alone at (%.1f, %.1f, %.1f)", took, was.x,
+                  was.y, was.theta);
   }
-  const lemlib::Pose e = chassis.getPose();
-  float ux, uy;
-  hardLineDir(leg, e, ux, uy);
-  static const char *const names[] = {"arrived", "pressed on", "handed over", "blocked", "stopped"};
-  runlog::event("hard drive %s: %.1f in to go, %.1f in off the line, %d ms", names[int(r)],
-                (x - e.x) * ux + (y - e.y) * uy, (e.x - x) * uy - (e.y - y) * ux, int(pros::millis() - began));
-  return r;
-}
-
-// hardDrive as a LemLib motion (it waits for one already running, and chassis.cancelMotion() stops it).
-Hard gatedHardDrive(float x, float y, int timeoutMs, const lemlib::MoveToPointParams &params, float contactIn,
-                    bool (*cancelled)(), float decelRange = 0, float decelSpeed = 127) {
-  MotionGate::start();
-  if (!MotionGate::running()) return Hard::Out; // every motion was cancelled
-  const Hard r = hardDrive(x, y, timeoutMs, params, contactIn, cancelled, decelRange, decelSpeed);
   MotionGate::travelled(-1);
   MotionGate::end();
-  return r;
-}
-} // namespace
-
-void moveToPointHard(float x, float y, int timeoutMs, lemlib::MoveToPointParams params, bool async,
-                     float decelRange, float decelSpeed) {
-  MotionGate::start();
-  if (!MotionGate::running()) return; // every motion was cancelled
-  if (async) {                        // run it on its own task, as LemLib does
-    pros::Task task([=] { moveToPointHard(x, y, timeoutMs, params, false, decelRange, decelSpeed); });
-    MotionGate::end();
-    pros::delay(10);
-    return;
-  }
-  hardDrive(x, y, timeoutMs, params, 0, nullptr, decelRange, decelSpeed);
-  MotionGate::travelled(-1);
-  MotionGate::end();
+  return stalled;
 }
 
 // goToPin, with the claw sensor (VL53L0X) driving the last few inches:
@@ -462,6 +484,12 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
   constexpr int MAX_REAIMS = 2;
   constexpr float BACKOFF_IN = 1.5f;           // back up before re-aiming so the open claw does not swipe
                                                // the pin away while turning (0 = turn where it stands)
+  // The pin in front of the claw (the sensor's grab zone): it does not stop there. It drives on slowly at
+  // GRAB_CREEP_POWER for GRAB_CREEP_MS, so the pin goes deeper into the claw, then closes the claw while still
+  // creeping (GRAB_CLOSE_MS, the claw's closing time), and only then stops. GRAB_CREEP_MS 0 = close at once.
+  constexpr int GRAB_CREEP_POWER = 25;         // drive power (of 127) while creeping onto the pin
+  constexpr uint32_t GRAB_CREEP_MS = 120;      // creeping before the claw starts to close
+  constexpr uint32_t GRAB_CLOSE_MS = 80;       // creeping on while it closes
   constexpr float degrees = 57.2957795f;
 
   const auto start = chassis.getPose();
@@ -699,7 +727,7 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
       chassis.arcade(int(std::lround(throttle)), int(std::lround(turn)), true);
       pros::delay(10);
     }
-    brakeHere();
+    if (why != Stop::Grabbed) brakeHere(); // the pin in front of the claw: it creeps on onto it (below)
     return why;
   };
 
@@ -796,9 +824,28 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
     runlog::event("pin missed: %.1f in from the end point", off);
     return false;
   }
+  // The pin is in front of the claw: creep on onto it, close while still creeping, then stop.
+  const bool creep = detected && sensing && !stopped();
+  auto creepFor = [&](uint32_t ms) {
+    for (const uint32_t until = pros::millis() + ms; !stopped() && int32_t(until - pros::millis()) > 0;) {
+      chassis.arcade(GRAB_CREEP_POWER, 0, true);
+      pros::delay(10);
+    }
+  };
+  if (creep) {
+    chassis.waitUntilDone(); // a LemLib drive the sensor stopped has let go of the motors
+    runlog::event("pin in front of the claw: creeping on at %d for %d ms, then closing", GRAB_CREEP_POWER,
+                  int(GRAB_CREEP_MS));
+    creepFor(GRAB_CREEP_MS);
+  }
   setClawPiston(false); // OFF = close on the pin
   runlog::event("pin claws closed");
-  pros::delay(80);
+  if (creep) {
+    creepFor(GRAB_CLOSE_MS);
+    brakeHere();
+  } else {
+    pros::delay(GRAB_CLOSE_MS);
+  }
   if (stopped()) return false;
   // The lift goes to its level on its own task, so the routine moves straight on to its next position.
   liftGoToLevel(level, true);
@@ -832,7 +879,7 @@ bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParam
     return std::hypot(x - p.x, y - p.y);
   };
 
-  enum { FINISHED, STALLED, OUT, PRESSED };
+  enum { FINISHED, STALLED, OUT };
   // Waits out the motion just started. Stops it when it makes no progress for STALL_MS.
   auto watch = [&]() -> int {
     auto ref = chassis.getPose();
@@ -867,14 +914,8 @@ bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParam
     }
     lemlib::MoveToPointParams mp = params;
     if (!last) mp.minSpeed = 0, mp.earlyExitRange = 0; // a detour point is reached, not rolled through
-    // the hard drive: holds the line to the point and fights whatever pushes it off (gives up when held
-    // up for good, and this then backs off / goes round)
-    switch (gatedHardDrive(tx, ty, remaining(), mp, last ? contactIn : 0.0f, cancelled)) {
-    case Hard::Out: return stopped() || remaining() == 0 ? OUT : STALLED;
-    case Hard::Stalled: return STALLED;
-    case Hard::Contact: return PRESSED;
-    default: return FINISHED;
-    }
+    chassis.moveToPoint(tx, ty, remaining(), mp, true);
+    return watch();
   };
 
   int tries = 0;
@@ -896,7 +937,7 @@ bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParam
     }
     const int r = leg(x, y, true);
     if (r == OUT) return false;
-    if (r == PRESSED || distLeft() <= tol) return true; // pressed on the matchload / goal: there
+    if (distLeft() <= tol) return true;
     if (r == STALLED) {
       // a leg that is meant to press on something (the matchload, into a goal) ends where it stops
       if (contactIn > 0 && distLeft() <= contactIn) return true;

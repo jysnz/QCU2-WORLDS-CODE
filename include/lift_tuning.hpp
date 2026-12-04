@@ -184,6 +184,9 @@ void liftRunCombo(int idx, bool async = false);
 // The generated level_<Name>(bool async = false) functions call this.
 void liftGoToLevel(int idx, bool async = false);
 void liftRunLevel(int idx, bool toDrop, bool async, int timeoutMs);
+// Drives the lift to any angle (degrees, kept within 0 and the forward limit). No combo, no claw release, and
+// the claw arm stays as it is. async as above; liftWaitDone() waits for it too.
+void liftRunAngle(double angle, bool async, int timeoutMs);
 // Waits for every level started with async = true to finish, its arrival combo included, without
 // sending the level again (which would play the combo twice). False on timeout or cancel.
 bool liftWaitDone(int timeoutMs, bool (*cancelled)() = nullptr);

@@ -67,3 +67,6 @@ struct RemotePidCommand {
 };
 bool takeRemotePidCommand(RemotePidCommand &out); // always false
 bool takeRemotePidStop();                         // always false
+
+bool motorMonitorLeaveRequested();
+void closeMotorMonitor();

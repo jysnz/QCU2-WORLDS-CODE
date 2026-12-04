@@ -48,6 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import lift_tuner as lt  # noqa: E402  (palette, widgets and the USB helpers)
+import odometry_health
 from tracking_calibration import CalibrationPanel, parse_odometry
 from vexcom_link import VexcomLink, find_vexcom, is_controller_port  # noqa: E402  (laptop plugged into the controller)
 
@@ -72,7 +73,7 @@ TOOL_NAMES = {"PID": "PID TUNING", "PLANNER": "PATH PLANNER", "LIFT": "LIFT TUNE
 HOME_ITEMS = [("DRIVE", "joystick driving"), ("PID TUNING", "angular + lateral"), ("PATH PLANNER", "drive to a point"),
               ("TEST MOTORS", "drivetrain, 2 s each"), ("LIFT TUNER", "levels, combos, angles"),
               ("INTAKE TUNER", "combos on L1 / L2"), ("MOTOR TEMPS", "every motor, live"),
-              ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate")]
+              ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate"), ("MOTOR MONITOR", "live RPM")]
 
 
 def hx(c):
@@ -84,6 +85,8 @@ def in_rect(r, x, y):
 
 
 def item_rect(i):
+    if i == 9:
+        return (306, 12, 463, 42)
     col_w = (GRID_X1 - GRID_X0 - (COLS - 1) * GAP) // COLS
     x0 = GRID_X0 + (i % COLS) * (col_w + GAP)
     y0 = GRID_Y0 + (i // COLS) * (ROW_H + GAP)
@@ -101,6 +104,17 @@ def parse_rui(line):
         if screen == "HOME":
             items = [tuple(x.split("~", 1)) for x in raw.split(";") if x]
             return screen, [(a, b) for a, b in items]
+        if screen == "MOTORS":
+            groups = []
+            for section in raw.split("#"):
+                rows = []
+                for item in section.split(";"):
+                    port, rpm, status = item.split(",")
+                    if status not in MOTOR_STATES:
+                        return None
+                    rows.append((int(port), int(rpm), status))
+                groups.append(rows)
+            return (screen, groups) if len(groups) == 5 else None
         if screen == "TEMPS":
             sections = []
             for sec in filter(None, raw.split("#")):
@@ -121,7 +135,7 @@ def parse_rui(line):
         if screen == "TOOL":
             return screen, raw.split("|")[0]
         if screen == "PLANNER":
-            f = raw.split("|", 6)
+            f = raw.split("|", 7)
             if len(f) < 7:
                 return None
             status, block, count = int(f[0]), int(f[1]), int(f[2])
@@ -129,8 +143,12 @@ def parse_rui(line):
             pts = []
             for chunk in filter(None, f[6].split(";")):
                 px, py = chunk.split(",")
-                pts.append((float(px), float(py)))
-            return screen, {"status": status, "block": block, "count": count, "x": x, "y": y, "theta": th, "path": pts}
+                point = float(px), float(py)
+                if all(map(math.isfinite, point)):
+                    pts.append(point)
+            sample = odometry_health.parse_sample(f[7]) if len(f) > 7 else None
+            return screen, {"status": status, "block": block, "count": count, "x": x, "y": y,
+                            "theta": th, "path": pts, "sample": sample}
         if screen == "PID_TUNER":   # <mode>,<sel>,<digitExp>,<aP,aI,aD>,<lP,lI,lD>,<busy>,<cal>|<label>,<over>,<settle>,<err>,<ms>
             gains, _, res = raw.partition("|")
             v = [float(x) for x in gains.split(",")]
@@ -241,7 +259,8 @@ class Mirror(tk.Canvas):
             self.rrect(x0, y0, x1, y1, 8, CARD, AXIS)
             self.rrect(x0, y0, x0 + 5, y1, 3, CYAN)
             self.text(x0 + 14, y0 + 5, label, WHITE, 18, max_w=x1 - 24 - (x0 + 14))   # clear of the ">"
-            self.text(x0 + 14, y1 - 20, sub, GRAY, 12, max_w=x1 - x0 - 24)
+            if i != 9:
+                self.text(x0 + 14, y1 - 20, sub, GRAY, 12, max_w=x1 - x0 - 24)
             self.text(x1 - 16, y0 + 6, ">", CYAN, 12)
         self.footer("To leave a tool, hold the top-right corner of this screen for 1 second.", GRAY)
 
@@ -252,6 +271,12 @@ class Mirror(tk.Canvas):
         if over or temp >= HOT_C:
             return RED
         return ORANGE if temp >= WARM_C else CYAN
+
+    def draw_motors(self, data):
+        self.header("MOTOR MONITOR", "Controller active")
+        self.text(20, 90, "Live RPM on the laptop", WHITE, 19)
+        self.text(20, 126, "See the Motor monitor window for individual readings.", CYAN)
+        self.footer("Hold the top-right corner on the brain or click Leave tool.", GRAY)
 
     def draw_temps(self, sections):
         self.header("MOTOR TEMPS", None, True)
@@ -374,7 +399,10 @@ class Mirror(tk.Canvas):
         self.text(300, 68, f"{d['count']} block{'' if d['count'] == 1 else 's'}", WHITE, 12)
         if st == "RUNNING" and d["block"] >= 0:
             self.text(300, 88, f"now: block {d['block'] + 1} of {d['count']}", GREEN, 12)
-        self.text(27, 128, f"x {d['x']:.1f}   y {d['y']:.1f}   heading {d['theta']:.0f}", CYAN, 12)
+        self.text(27, 112, f"x {d['x']:.1f}   y {d['y']:.1f}   heading {d['theta']:.0f}", CYAN, 12)
+        for i, (name, code) in enumerate(zip(("IMU", "Vertical", "Horizontal"), d["health"])):
+            label, color = odometry_health.STATES[code]
+            self.text(27 + 145 * i, 137, f"{name}  {label}", int(color[1:], 16), 12)
         self.rrect(15, 168, 205, 206, 6, AXIS)
         self.text(110, 180, "BRAIN EDITOR", WHITE, 12, "n")
         self.footer("The planner window on the laptop has the map. Closed it? Tap PATH PLANNER again.", GRAY)
@@ -460,7 +488,7 @@ class FakeRobot:
             parts = line.split()
             if parts and parts[0] == "TOUCH" and len(parts) == 3:
                 self._tap(int(parts[1]), int(parts[2]))
-            elif parts and parts[0] == "LEAVE" and self.screen in ("TOOL", "DISTANCE", "PLANNER", "ODOM"):
+            elif parts and parts[0] == "LEAVE" and self.screen in ("TOOL", "DISTANCE", "PLANNER", "ODOM", "MOTORS"):
                 self.screen = "HOME"
             elif self.screen == "PLANNER":
                 self._planner_line(line)
@@ -472,6 +500,8 @@ class FakeRobot:
                     label = HOME_ITEMS[i][0]
                     if label == "DRIVE":
                         self.screen = "DRIVE"
+                    elif label == "MOTOR MONITOR":
+                        self.screen = "MOTORS"
                     elif label == "MOTOR TEMPS":
                         self.screen = "TEMPS"
                     elif label == "TEST MOTORS":
@@ -574,7 +604,7 @@ class FakeRobot:
     def _planner_state(self):
         pts = ";".join(f"{a:.1f},{b:.1f}" for a, b in self.trail[-120:])
         return (f"RUI|PLANNER|{self.plan_status}|{self.plan_block}|{len(self.plan)}|"
-                f"{self.pose[0]:.2f}|{self.pose[1]:.2f}|{self.pose[2]:.2f}|{pts}")
+                f"{self.pose[0]:.2f}|{self.pose[1]:.2f}|{self.pose[2]:.2f}|{pts}|{int(time.monotonic())},GGG")
 
     def _line(self):
         s = self.screen
@@ -589,6 +619,16 @@ class FakeRobot:
                     f"|Connect to the brain to calibrate.||{values}|{values}")
         if s == "HOME":
             return "RUI|HOME|" + ";".join(f"{a}~{b}" for a, b in HOME_ITEMS)
+        if s == "MOTORS":
+            rpm = round(125 + 50 * math.sin(time.monotonic()))
+            ports = ((8, 9, 10, 11, 12), (3, 4, 5, 6, 7), (14, 18), (17, 16), (19,))
+            def sample(port):
+                if port == 4: return "4,0,R"
+                if port == 10: return "10,35,S"
+                if port == 19: return "19,0,X"
+                if port in (14, 18): return f"{port},0,I"
+                return f"{port},{rpm},G"
+            return "RUI|MOTORS|" + "#".join(";".join(map(sample, group)) for group in ports)
         if s == "TEMPS":
             t = time.time()
             sec = lambda title, prefix, ports: title + ":" + ";".join(
@@ -636,6 +676,59 @@ class PlannerLink:
 
 
 # -- the window ---------------------------------------------------------------------------------------------
+MOTOR_STATES = {
+    "I": ("Idle", "#a9b8c6"), "C": ("Coasting", "#a9b8c6"),
+    "G": ("Running", "#63e5ae"), "A": ("Starting", "#83ccff"),
+    "S": ("Slow", "#ffd078"), "R": ("Stalled", "#ff8984"), "X": ("Offline", "#deadef"),
+}
+
+
+class MotorWindow(tk.Toplevel):
+    def __init__(self, app):
+        super().__init__(app)
+        self.title("Motor monitor")
+        self.resizable(False, False)
+        self.configure(bg=C.base)
+        def close():
+            self.withdraw()
+            if app.link:
+                app.send("LEAVE")
+
+        self.protocol("WM_DELETE_WINDOW", close)
+        header = tk.Frame(self, bg=C.base)
+        header.pack(fill="x", padx=24, pady=(16, 4))
+        tk.Label(header, text="Motor monitor", font=lt.fnt(22, "bold"), bg=C.base, fg=C.text).pack(side="left")
+        lt.Btn(header, "Driver menu", lambda: app.send("LEAVE"), variant="quiet").pack(side="right")
+        self.summary = tk.Label(self, bg=C.base, fg=C.muted, font=lt.fnt(11))
+        self.summary.pack(anchor="w", padx=26, pady=(0, 8))
+        # Drive banks flank the lift, intake and claw in a top-down schematic.
+        self.map = tk.Canvas(self, width=604, height=410, bg=C.base, highlightthickness=0)
+        self.map.pack(padx=12, pady=(0, 14))
+        self.demo = app.demo
+
+    def render(self, groups):
+        c = self.map
+        c.delete("all")
+        c.create_polygon(92, 28, 265, 28, 302, 13, 339, 28, 512, 28,
+                         512, 391, 92, 391, fill="#182331", outline="#354b60", width=2)
+        faults = sum(state in ("S", "R", "X") for group in groups for _, _, state in group)
+        self.summary.configure(text=("Demo robot" if self.demo else "Controller active") +
+                               f"   /   {faults} to check   /   Motor speed in RPM")
+        layout = (("LEFT DRIVE", 10, 8), ("RIGHT DRIVE", 412, 8),
+                  ("LIFT", 211, 26), ("INTAKE", 211, 182), ("CLAW ARM", 211, 334))
+        for (title, x, y), rows in zip(layout, groups):
+            c.create_text(x + 8, y, text=title, anchor="nw", fill="#bed1df", font=("Segoe UI", -12, "bold"))
+            for i, (port, rpm, state) in enumerate(rows):
+                top = y + 20 + (72 if title.endswith("DRIVE") else 58) * i
+                label, color = MOTOR_STATES[state]
+                c.create_rectangle(x, top, x + 181, top + 52, fill="#101923", outline="#395063")
+                c.create_rectangle(x, top, x + 4, top + 52, fill=color, outline="")
+                c.create_text(x+14, top+9, text=f"P{port:02}", anchor="nw", fill="#aec0d1", font=("Consolas", -14))
+                c.create_text(x+14, top+29, text=label, anchor="nw", fill=color, font=("Segoe UI", -13, "bold"))
+                c.create_text(x+168, top+26, text=str(rpm) if state != "X" else "—", anchor="e",
+                              fill=color, font=("Consolas", -26, "bold"))
+
+
 class App(lt.tk.Tk):
     def __init__(self, demo=False, debug=False, port=None):
         super().__init__()
@@ -648,7 +741,11 @@ class App(lt.tk.Tk):
         self.screen, self.data, self.last_line, self.last_rui = "WAIT", None, None, 0.0
         self.last_odom = self.last_odom_ping = 0.0
         self.odom_online = False
+        self.motor_window = None
+        self.motor_seen = 0
         self.planner = None
+        self.health_stamp = None
+        self.health_seen = 0.0
         self.pid_tuner = None
         self._log_backlog = []          # LOG| lines that arrived before the planner window existed
         self._polled_at = None          # when poll() last finished
@@ -822,6 +919,10 @@ class App(lt.tk.Tk):
         self.link.send([line])
 
     def tap(self, x, y):
+        if self.screen == "MOTORS" and self.motor_window:
+            self.motor_window.deiconify()
+            self.motor_window.lift()
+            return
         self.send(f"TOUCH {x} {y}")
 
     def open_tuner(self):
@@ -902,6 +1003,15 @@ class App(lt.tk.Tk):
             if live != self.odom_online:
                 self.odom_online = live
                 self.calibration.update_state(self.data, live)
+        if self.motor_window and (not self.link or time.monotonic() - self.motor_seen > 2.5):
+            self.motor_window.map.delete("all")
+            self.motor_window.summary.configure(text="Waiting for fresh motor readings")
+        if self.screen == "PLANNER" and self.data["sample"] and self.data["health"] != "SSS":
+            if not self.link or time.monotonic() - self.health_seen > 3:
+                self.data["health"] = "SSS"
+                self.mirror.show("PLANNER", self.data)
+                if self.planner:
+                    self.planner.showOdomHealth("SSS")
         self._polled_at = time.monotonic()
         self.after(40, self.poll)
 
@@ -911,11 +1021,29 @@ class App(lt.tk.Tk):
             return
         self.last_rui = time.monotonic()
         self.got_line = True
+        screen, data = parsed
+        if screen == "PLANNER" and data["sample"]:
+            stamp, codes = data["sample"]
+            if stamp != self.health_stamp:
+                self.health_stamp, self.health_seen = stamp, self.last_rui
+            data["health"] = codes if self.last_rui - self.health_seen <= 3 else "SSS"
+        else:
+            self.health_stamp = None
+            if screen == "PLANNER":
+                data["health"] = "UUU"
         self._to_planner(parsed)
         self._to_pid_tuner(parsed)
         if self.link:
             self.set_conn(f"Connected to {getattr(self.link, 'port', 'brain')}" if not self.demo else "Demo robot", "ok")
         screen, data = parsed
+        if screen == "MOTORS":
+            if self.motor_window is None:
+                self.motor_window = MotorWindow(self)
+            self.motor_seen = time.monotonic()
+            self.motor_window.render(data)
+        elif self.motor_window:
+            self.motor_window.destroy()
+            self.motor_window = None
         if screen == "ODOM" and line != self.last_line:
             self.last_odom = time.monotonic()
             if data["token"] and data["compatible"] and (self.screen != "ODOM" or self.data["token"] != data["token"]):
@@ -1005,7 +1133,7 @@ class App(lt.tk.Tk):
         if screen == "PLANNER":
             if self.planner.state() == "withdrawn":
                 self.planner.deiconify()
-            state = {"screen": "PLANNER",
+            state = {"screen": "PLANNER", "health": data["health"],
                      "plot": {"poseX": data["x"], "poseY": data["y"], "poseTheta": data["theta"]},
                      "path": data["path"], "plan": (PLAN_STATES[data["status"]], data["block"], data["count"])}
         else:   # the brain is somewhere else: the planner says so and keeps what it has
@@ -1016,14 +1144,14 @@ class App(lt.tk.Tk):
             self.lblNote.configure(text=f"planner window: {e}", fg=C.danger)
 
     def update_actions(self):
-        labels = {"HOME": "Driver menu", "TEMPS": "Motor temps", "TEST_CONFIRM": "Motor test", "TEST_RUN": "Motor test",
+        labels = {"MOTORS": "Motor monitor", "HOME": "Driver menu", "TEMPS": "Motor temps", "TEST_CONFIRM": "Motor test", "TEST_RUN": "Motor test",
                   "TOOL": TOOL_NAMES.get(self.data, "") + " is open on the brain" if self.screen == "TOOL" else "",
                   "DISTANCE": "Distance sensor", "PID_TUNER": "PID tuner (the window opens on the laptop)", "PLANNER": "Map path planner (the window opens on the laptop)",
                   "DRIVE": "The robot is driving"}
         self.lblScreen.configure(text=labels.get(self.screen, ""))
         self.btnLeave.pack_forget()
         self.btnTuner.pack_forget()
-        if self.screen in ("TOOL", "DISTANCE", "PLANNER", "PID_TUNER", "ODOM"):
+        if self.screen in ("TOOL", "DISTANCE", "PLANNER", "PID_TUNER", "ODOM", "MOTORS"):
             self.btnLeave.pack(side="right")
             if self.data in ("LIFT", "INTAKE"):
                 self.btnTuner.pack(side="right", padx=(0, lt.S(8)))

@@ -61,7 +61,11 @@ KINDS = ["turnToHeading", "turnToPoint", "swingToHeading", "swingToPoint",
          "liftToLevel", "claw", "homeLift", "goToPin", "shootToGoal", "autoGrabPin", "shootAtGoal",
          "odomReset", "liftCombo", "homeClawArm",
          "pinPickup", "liftWait",       # what Go to matchload needs from the brain
-         "goToMatchload"]               # (like shootAtGoal, never reaches it)
+         "stallReset",                  # 21: drive into a wall until it stalls, then set the pose there
+         "driveStraight",               # 22: so many inches along the heading it has
+         "goToMatchload",               # (like shootAtGoal, never reaches it)
+         "liftToAngle",                 # 24: the lift to any angle
+         "holdTurn"]                    # 25: turn in place, holding the spot
 # index 16 = StepKind::ODOM_RESET (15 is the brain's RELOCALIZE; shootAtGoal never reaches it)
 MOTIONS = set(KINDS[:6])   # the ones that actually drive (async on the robot)
 # goToPin drives too, but it is one blocking call (open claws, lift, drive, close claws), so it
@@ -758,7 +762,7 @@ def shoot_points(goal, side, standoff, clr, toward=None):
 # spot it has reached. They get their own section in the window and a badge on
 # the map at the pose where they happen.
 FUNCTIONS = ["homeClawArm", "liftCombo", "liftToLevel", "claw", "homeLift", "shootToGoal", "autoGrabPin", "odomReset",
-             "pinPickup", "liftWait"]
+             "pinPickup", "liftWait", "stallReset", "driveStraight", "liftToAngle", "holdTurn"]
 FUNCTION_COLORS = {k: "#d8d8d8" for k in FUNCTIONS}   # neutral: no colour per function
 
 
@@ -808,6 +812,23 @@ DEFAULT_LIFT_LEVEL = next(iter(LIFT_LEVELS), "")
 COMBO_LEVELS = _levels_with_combo()
 DROP_LEVELS = _levels_with_drop()
 LEVEL_ANGLES = _level_angles()
+
+
+def _lift_limit():
+    """The lift's forward limit in degrees (Lift Tuner)."""
+    try:
+        with open(os.path.join(HERE, "lift_tuning.json"), encoding="utf-8") as f:
+            return float(json.load(f)["limit"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1714.4
+
+
+LIFT_LIMIT_DEG = _lift_limit()
+
+
+def lift_angle(b):
+    """A liftToAngle block's angle, kept within what the lift can reach."""
+    return min(max(float(b.get("angle", 0.0)), 0.0), LIFT_LIMIT_DEG)
 PICKUP_RAISE_DEG = 280.0    # ClawAutoGrab::RAISE_DEG: how far pinPickup raises the lift
 PICKUP_FROM_MAX_DEG = 20.0  # ...from no higher than this
 CLAW_WHICH = ["CLAW"]     # the robot has one claw (older plans may still say BOTH / CLAW 1 / CLAW 2)
@@ -832,6 +853,8 @@ PARAM_SPEC = {
     "useIR": (True, "bool"),                    # goToPin: False = no IR sensor; claws shut on the timed grab
     "usePose": (False, "bool"),                 # goToPin: True = drive there with moveToPose (no camera steering)
     "ms": (500, "int"),
+    "angle": (300.0, "num"),                    # liftToAngle: degrees up from the bottom
+    "holdPosition": ("YES", ["YES", "NO"]),      # holdTurn: NO = the same turn without the correction
     "level": (DEFAULT_LIFT_LEVEL, LIFT_LEVELS), "position": ("LIFT", ["LIFT", "DROP"]),
     "combo": (next(iter(LIFT_COMBOS), ""), LIFT_COMBOS),
     "waitLift": ("YES", ["YES", "NO"]),
@@ -850,7 +873,6 @@ PARAM_SPEC = {
     "avoidPins": (False, "bool"),                 # goToMatchload: route round the pins on the field
     "backOffIn": (8.0, "num"),                    # goToMatchload: backed off the goal before the next move
     "smoothMotion": (True, "bool"),
-    "holdPath": (True, "bool"),                   # moveToPoint: moveToPointHard (holds the line, fights hits)
     "contactIn": (0.0, "num"),                    # a strict drive (see strict_drives): stall this near = there               # goToMatchload / shootAtGoal: flow where it costs no aim
     "goalSpeed": (127, "num"),                    # goToMatchload: top speed from the pickup to the shot
     "cycles": (1, "int"),                         # goToMatchload: fetch and score this many times
@@ -858,6 +880,9 @@ PARAM_SPEC = {
     "matchTimeout": (0, "int"),                   # ms for each drive to the matchload (0 = automatic)
     "matchSpeed": (127, "num"),                   # goToMatchload: top speed on the way to the matchload
     "homeAsync": (False, "bool"),                 # goToMatchload: lower the lift while driving back
+    "distance": (12.0, "num"),                    # driveStraight: how far (in)
+    "stallMs": (150, "int"),                      # stallReset: stalled this long (ms) before it counts
+    "stallRpm": (10.0, "num"),                    # stallReset: drive motors slower than this (rpm) = stalled
     "standoff": (10.0, "num"),                    # (old plans: robot centre to goal centre; now computed from push)
     "push": (GOAL_PRESS_IN, "num"),               # shootAtGoal: inches the front is driven past touching the goal
     "shootLevel": ("CURRENT", ["CURRENT"] + LIFT_LEVELS),
@@ -882,10 +907,8 @@ KIND_PARAMS = {
                      "minSpeed", "earlyExitRange"],
     # decelRange > 0: slow to decelSpeed over the last decelRange inches. decelSteps 1 = one
     # step down (moveToPointDecel); 2+ = a ramp of that many stages (moveToPointSmooth)
-    # holdPath (on): the brain drives it with moveToPointHard -- the straight line to the point, steered
-    # back onto when knocked off, fighting whatever holds it up. Off: lemlib's chassis.moveToPoint
     "moveToPoint": ["x", "y", "timeout", "forwards", "maxSpeed", "minSpeed", "earlyExitRange",
-                    "decelRange", "decelSpeed", "decelSteps", "holdPath"],
+                    "decelRange", "decelSpeed", "decelSteps"],
     "moveToPose": ["x", "y", "theta", "timeout", "forwards", "horizontalDrift", "lead",
                    "maxSpeed", "minSpeed", "earlyExitRange"],
     "wait": ["ms"],
@@ -894,6 +917,9 @@ KIND_PARAMS = {
     "liftCombo": ["combo", "waitLift"],
     "liftToLevel": ["level", "position", "waitLift", "timeout"],
     "claw": ["clawWhich", "clawState"],
+    "liftToAngle": ["angle", "waitLift", "timeout"],
+    # turn in place to theta, correcting forward / backward creep (brain: turnHold)
+    "holdTurn": ["theta", "holdPosition", "maxSpeed", "timeout"],
     "homeLift": ["waitLift"],
     "homeClawArm": [],
     # fetch the pin at (x, y): open claws, lift to `level` while driving, close claws as soon as the
@@ -919,6 +945,13 @@ KIND_PARAMS = {
                       "maxSpeed", "push", "timeout"],
     # correct x/y from the wall distance (VL53L0X front / left / right); heading stays the IMU's
     "odomReset": ["odomFront", "odomLeft", "odomRight", "maxCorrection", "odomHeading"],
+    # drive to (x, y) on odometry (forwards / backwards) at maxSpeed, slowing to minSpeed near it, and on at
+    # minSpeed until the drive stalls against the wall; push on a moment to square up, then call that spot
+    # (x, y, theta): the odometry is reset to the pose typed or placed here. No stall within the timeout (or one
+    # too far from (x, y)): the pose is left alone (brain: driveUntilStall in functions.cpp)
+    "stallReset": ["x", "y", "theta", "forwards", "maxSpeed", "minSpeed", "stallMs", "stallRpm", "timeout"],
+    # so many inches forwards / backwards, holding the heading it starts with (brain: driveStraight)
+    "driveStraight": ["distance", "forwards", "maxSpeed", "timeout"],
     # tap a goal, pick the side it is shot from: drives round the other goals, in to `standoff`
     # inches from this one, faces it, raises the lift to shootLevel and drops
     # earlyExitRange: on a SMOOTH drive, how far (in) from each point on the way round the goals the
@@ -937,8 +970,6 @@ def bool_label(name, value):
         return "on" if value else "off"
     if name == "useSensor":
         return "use the claw sensor" if value else "no sensor"
-    if name == "holdPath":
-        return "hold the path: fight anything that pushes it off" if value else "lemlib moveToPoint"
     if name == "wallPin":
         return "wall pin: face it, straight through" if value else "no wall"
     # the pin options are ticked = on; their text stays put so a box reads the same either way
@@ -948,8 +979,12 @@ def bool_label(name, value):
 
 
 GO_TO_PIN_EXIT = 2.0       # goToPin's early exit range when none is given (what the robot always used)
-HAS_POINT = {"turnToPoint", "swingToPoint", "moveToPoint", "moveToPose", "setPose", "goToPin"}
-HAS_HEADING = {"turnToHeading", "swingToHeading", "moveToPose", "setPose"}
+HAS_POINT = {"turnToPoint", "swingToPoint", "moveToPoint", "moveToPose", "setPose", "goToPin", "stallReset"}
+HAS_HEADING = {"turnToHeading", "swingToHeading", "moveToPose", "setPose", "stallReset"}
+# blocks that tell the robot where it is (the route goes on from the pose they set)
+POSE_SETTERS = ("setPose", "stallReset")
+STALL_RESET_SPEED = 60     # stallReset: its top speed on the way to the wall ...
+STALL_RESET_MIN = 30       # ... and what it meets the wall (and pushes) with
 
 
 def new_block(kind, **overrides):
@@ -966,6 +1001,10 @@ def new_block(kind, **overrides):
         b["waitLift"] = "NO"            # async: the lift goes up on the way to the goal
         if DROP_LEVELS:
             b["level"] = DROP_LEVELS[0]     # one that can be dropped from
+    if kind == "driveStraight":
+        b["maxSpeed"], b["timeout"] = 80, 1500
+    if kind == "stallReset":
+        b["maxSpeed"], b["minSpeed"] = STALL_RESET_SPEED, STALL_RESET_MIN
     if kind == "shootAtGoal":   # starts at what the window's path spacing gave before this was a setting
         b["earlyExitRange"] = float(PLAN_CTX["exit"])
     b.update(overrides)
@@ -999,6 +1038,14 @@ def block_code(b):
         return "while (chassis.isInMotion()) pros::delay(10);"
     if k == "setPose":
         return f"chassis.setPose({b['x']:.2f}, {b['y']:.2f}, {b['theta']:.2f});"
+    if k == "stallReset":
+        return (f"driveUntilStall({b['x']:.2f}, {b['y']:.2f}, {b['theta']:.2f}, "
+                f"{'true' if b.get('forwards', True) else 'false'}, {b['maxSpeed']:.0f}, {int(b['timeout'])}, "
+                f"{b.get('minSpeed', STALL_RESET_MIN):.0f}, {int(b.get('stallMs', 150))}, "
+                f"{b.get('stallRpm', 10.0):g});")
+    if k == "driveStraight":
+        inches = abs(b["distance"]) * (1 if b.get("forwards", True) else -1)
+        return f"driveStraight({inches:.2f}, {int(b['timeout'])}, {b['maxSpeed']:.0f});"
     if k == "liftCombo":
         asynchronous = "false" if b["waitLift"] == "YES" else "true"
         return f"liftRunCombo({LIFT_COMBOS.index(b['combo'])}, {asynchronous});"
@@ -1006,6 +1053,12 @@ def block_code(b):
         drop = "true" if b["position"] == "DROP" else "false"
         asynchronous = "false" if b["waitLift"] == "YES" else "true"
         return f"liftRunLevel({level_index(b)}, {drop}, {asynchronous}, {int(b['timeout'])});"
+    if k == "holdTurn":
+        hold = "true" if b.get("holdPosition", "YES") == "YES" else "false"
+        return f"turnHold({b['theta']:.2f}, {int(b['timeout'])}, {b['maxSpeed']:.0f}, {hold});"
+    if k == "liftToAngle":
+        asynchronous = "false" if b["waitLift"] == "YES" else "true"
+        return f"liftRunAngle({lift_angle(b):.1f}, {asynchronous}, {int(b['timeout'])});"
     if k == "claw":
         return "setClawPiston(true);" if b["clawState"] == "ON" else "setClawPiston(false);"
     if k == "homeLift":
@@ -1088,11 +1141,6 @@ def block_code(b):
         if b.get("strict"):     # Go to matchload / Shoot at goal: keeps going until it is there
             return (f"moveToPointStrict({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, "
                     f"{float(b.get('contactIn', 0.0)):.1f});")
-        if holds_path(b):       # holds the line and fights what pushes it off (one-stage slow-down)
-            if b.get("decelRange", 0) > 0:
-                return (f"moveToPointHard({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, true, "
-                        f"{b['decelRange']:.2f}, {b['decelSpeed']:.0f});")
-            return f"moveToPointHard({b['x']:.2f}, {b['y']:.2f}, {t}, {o});"
         if b.get("decelRange", 0) > 0 and b.get("decelSteps", 1) >= 2:
             return (f"moveToPointSmooth({b['x']:.2f}, {b['y']:.2f}, {t}, {o}, "
                     f"{b['decelRange']:.2f}, {b['decelSpeed']:.0f}, true, "
@@ -1115,14 +1163,14 @@ KIND_GLYPH = {"moveToPoint": "→", "moveToPose": "↝", "turnToHeading": "↻",
               "swingToHeading": "↷", "swingToPoint": "↷", "wait": "⏱", "setPose": "◎",
               "waitUntilDone": "·", "liftToLevel": "⇧", "claw": "◐", "homeLift": "⌂",
               "goToPin": "●", "pinPickup": "●", "liftWait": "◌", "goToMatchload": "✦", "shootToGoal": "✦", "autoGrabPin": "◉", "shootAtGoal": "✦",
-              "odomReset": "⌖"}
+              "odomReset": "⌖", "stallReset": "⇥", "driveStraight": "↑", "liftToAngle": "⇧", "holdTurn": "↻"}
 ROW_COLORS = {"drive": "#e8eaf0", "func": "#9db4ff", "quiet": "#6b7280"}
 
 
 def row_color(kind):
     if kind == "waitUntilDone":
         return ROW_COLORS["quiet"]
-    return ROW_COLORS["drive"] if kind in MOTIONS or kind in ("wait", "setPose") \
+    return ROW_COLORS["drive"] if kind in MOTIONS or kind in ("wait",) + POSE_SETTERS \
         else ROW_COLORS["func"]
 
 
@@ -1139,9 +1187,22 @@ def block_summary(b):
         return "waitUntilDone"
     if k == "setPose":
         return f"setPose ({b['x']:.1f}, {b['y']:.1f}) hdg {b['theta']:.1f}"
+    if k == "stallReset":
+        return (f"stallReset to wall -> ({b['x']:.1f}, {b['y']:.1f}) hdg {b['theta']:.1f}"
+                + ("" if b.get("forwards", True) else " BWD")
+                + f" speed {b['maxSpeed']:g}>{b.get('minSpeed', STALL_RESET_MIN):g}"
+                + f" stall<{b.get('stallRpm', 10.0):g}rpm/{int(b.get('stallMs', 150))}ms {int(b['timeout'])}ms")
+    if k == "driveStraight":
+        return (f"driveStraight {abs(b['distance']):g} in" + ("" if b.get("forwards", True) else " BWD")
+                + f" speed {b['maxSpeed']:g} {int(b['timeout'])}ms")
     if k in ("liftCombo", "liftToLevel"):
         action = b["combo"] if k == "liftCombo" else f"{b['level']} {b['position']}"
         return f"{k} {action}" + (" (async)" if b["waitLift"] == "NO" else "")
+    if k == "holdTurn":
+        return (f"holdTurn to {b['theta']:g}" + ("" if b.get("holdPosition", "YES") == "YES" else " (hold off)")
+                + f" speed {b['maxSpeed']:g} {int(b['timeout'])}ms")
+    if k == "liftToAngle":
+        return f"liftToAngle {lift_angle(b):g} deg" + (" (async)" if b["waitLift"] == "NO" else "")
     if k == "claw":
         return f"claw {b['clawState']}"
     if k == "homeLift":
@@ -1207,6 +1268,12 @@ def block_to_plan_add(b):
         return "PLAN ADD {} 0 0 0 {} 1 {} {} 127 0 0 0.6 {}".format(
             k, t, level_index(b), 0 if b["waitLift"] == "YES" else 1,
             1 if b["position"] == "DROP" else 0)
+    if b["kind"] == "holdTurn":         # sideIdx 0 = hold position, 1 = just turn
+        return "PLAN ADD {} 0 0 {:.2f} {} 1 0 {} {:.1f} 0 0 0.6 0".format(
+            k, b["theta"], t, 0 if b.get("holdPosition", "YES") == "YES" else 1, b.get("maxSpeed", 127))
+    if b["kind"] == "liftToAngle":      # the heading slot = the degrees, sideIdx = 0 wait / 1 don't
+        return "PLAN ADD {} 0 0 {:.1f} {} 1 0 {} 127 0 0 0.6 0".format(
+            k, lift_angle(b), t, 0 if b["waitLift"] == "YES" else 1)
     if b["kind"] == "claw":             # dirIdx = which claw, sideIdx = 0 extend / 1 retract
         return "PLAN ADD {} 0 0 0 0 1 {} {} 127 0 0 0.6 0".format(
             k, (CLAW_WHICH.index(b["clawWhich"]) if b["clawWhich"] in CLAW_WHICH else 0), CLAW_STATES.index(b["clawState"]))
@@ -1224,6 +1291,15 @@ def block_to_plan_add(b):
         return "PLAN ADD {} 0 0 0 {} 1 0 {} 127 0 0 0.6 0".format(k, int(b["ms"]), bits)
     if b["kind"] == "liftWait":
         return "PLAN ADD {} 0 0 0 {} 1 0 0 127 0 0 0.6 0".format(k, t)
+    if b["kind"] == "stallReset":       # x y th = the pose it drives to and is reset to; max .. min speed;
+        # exit = how long it must stay stalled (ms), drift = the stall rpm
+        return "PLAN ADD {} {:.2f} {:.2f} {:.2f} {} {} 0 0 {:.1f} {:.1f} {} 0.6 {:.1f}".format(
+            k, b["x"], b["y"], b["theta"], t, 1 if b.get("forwards", True) else 0,
+            b.get("maxSpeed", STALL_RESET_SPEED), b.get("minSpeed", STALL_RESET_MIN),
+            int(b.get("stallMs", 150)), b.get("stallRpm", 10.0))
+    if b["kind"] == "driveStraight":    # the heading slot = the inches
+        return "PLAN ADD {} 0 0 {:.2f} {} {} 0 0 {:.1f} 0 0 0.6 0".format(
+            k, abs(b["distance"]), t, 1 if b.get("forwards", True) else 0, b.get("maxSpeed", 80))
     if b["kind"] == "shootToGoal":      # only the timeout matters
         return "PLAN ADD {} 0 0 0 {} 1 0 0 127 0 0 0.6 0".format(k, t)
     if b["kind"] == "goToPin":          # dirIdx = lift level; the rest as a moveToPoint
@@ -1254,8 +1330,7 @@ def block_to_plan_add(b):
                 .format(k, b["x"], b["y"], float(b.get("contactIn", 0.0)), t,
                         1 if b.get("forwards", True) else 0, b.get("maxSpeed", 127),
                         b.get("minSpeed", 0), b.get("earlyExitRange", 0.0)))
-    # ...and dir 2 = hold the path (moveToPointHard; lead / drift carry its one-stage slow-down)
-    dir_field = 2 if holds_path(b) else DIRECTIONS.index(b.get("direction", "AUTO"))
+    dir_field = DIRECTIONS.index(b.get("direction", "AUTO"))
     return ("PLAN ADD {} {:.2f} {:.2f} {:.2f} {} {} {} {} {:.1f} {:.1f} {:.2f} {:.2f} {:.2f}"
             .format(k, b.get("x", 0.0), b.get("y", 0.0), b.get("theta", 0.0), t,
                     1 if b.get("forwards", True) else 0,
@@ -1511,7 +1586,7 @@ def write_auto_function(name, blocks, start, cpp_path=AUTONOMOUS_CPP, hpp_path=A
                           rf"{re.escape(n)}[^\n]*\n?", re.M | re.S)
 
     cpp, crlf = read(cpp_path)
-    if any(b["kind"] in ("liftCombo", "liftToLevel", "shootToGoal", "autoGrabPin", "goToPin", "liftWait")
+    if any(b["kind"] in ("liftCombo", "liftToLevel", "shootToGoal", "autoGrabPin", "goToPin", "liftWait", "liftToAngle")
            or (b["kind"] == "homeLift" and b.get("waitLift") == "NO") for b in blocks) and \
             '#include "lift_tuning.hpp"' not in cpp:
         cpp = '#include "lift_tuning.hpp"\n' + cpp      # liftGoToLevel() lives there
@@ -1587,7 +1662,6 @@ _CALL_ARGS = {
     "moveToPointDecel": ["x", "y", "timeout", "decelRange", "decelSpeed"],
     "moveToPointSmooth": ["x", "y", "timeout", "decelRange", "decelSpeed", "_async", "decelSteps"],
     "moveToPointStrict": ["x", "y", "timeout", "contactIn"],
-    "moveToPointHard": ["x", "y", "timeout", "_async", "decelRange", "decelSpeed"],
     "moveToPose": ["x", "y", "theta", "timeout"],
 }
 
@@ -1647,6 +1721,30 @@ def parse_auto_line(line):
     if fn == "setPose":
         x, y, th = (float(a) for a in pos)
         return new_block("setPose", x=x, y=y, theta=th)
+    if fn == "driveUntilStall":     # driveUntilStall(x, y, theta[, forwards, maxSpeed, timeout, minSpeed,
+        #                                  stallMs, stallRpm])
+        vals = dict(x=float(pos[0]), y=float(pos[1]), theta=float(pos[2]))
+        if len(pos) > 3:
+            vals["forwards"] = pos[3] == "true"
+        if len(pos) > 4:
+            vals["maxSpeed"] = float(pos[4])
+        if len(pos) > 5:
+            vals["timeout"] = int(float(pos[5]))
+        if len(pos) > 6:
+            vals["minSpeed"] = float(pos[6])
+        if len(pos) > 7:
+            vals["stallMs"] = int(float(pos[7]))
+        if len(pos) > 8:
+            vals["stallRpm"] = float(pos[8])
+        return new_block("stallReset", **vals)
+    if fn == "driveStraight":       # driveStraight(inches[, timeout, maxSpeed])
+        inches = float(pos[0])
+        vals = dict(distance=abs(inches), forwards=inches >= 0)
+        if len(pos) > 1:
+            vals["timeout"] = int(float(pos[1]))
+        if len(pos) > 2:
+            vals["maxSpeed"] = float(pos[2])
+        return new_block("driveStraight", **vals)
     if fn == "liftRunCombo":
         return new_block("liftCombo", combo=LIFT_COMBOS[int(pos[0])],
                          waitLift="NO" if pos[1] == "true" else "YES")
@@ -1660,6 +1758,16 @@ def parse_auto_line(line):
             return new_block("liftToLevel", level=level, position="DROP", timeout=int(pos[1]))
         return new_block("liftToLevel", level=level, position="LIFT",
                          waitLift="YES" if pos[1] == "true" else "NO", timeout=int(pos[2]))
+    if fn == "turnHold":            # turnHold(theta, timeout[, maxSpeed, hold])
+        vals = dict(theta=float(pos[0]), timeout=int(float(pos[1])))
+        if len(pos) > 2:
+            vals["maxSpeed"] = float(pos[2])
+        if len(pos) > 3:
+            vals["holdPosition"] = "YES" if pos[3] == "true" else "NO"
+        return new_block("holdTurn", **vals)
+    if fn == "liftRunAngle":
+        return new_block("liftToAngle", angle=float(pos[0]),
+                         waitLift="NO" if pos[1] == "true" else "YES", timeout=int(pos[2]))
     if fn == "shootToGoal":
         return new_block("shootToGoal", timeout=int(float(pos[0])) if pos else 2000)
     if fn == "pinAutoGrabEnable":
@@ -1685,8 +1793,7 @@ def parse_auto_line(line):
         return new_block("goToPin", **vals)
     if fn not in _CALL_ARGS:
         return None
-    kind = "moveToPoint" if fn in ("moveToPointDecel", "moveToPointSmooth", "moveToPointStrict",
-                                   "moveToPointHard") else fn
+    kind = "moveToPoint" if fn in ("moveToPointDecel", "moveToPointSmooth", "moveToPointStrict") else fn
     vals = {}
     for name, text in zip(_CALL_ARGS[fn], pos):
         if not name.startswith("_"):
@@ -1705,8 +1812,6 @@ def parse_auto_line(line):
     block = new_block(kind, **{k: v for k, v in vals.items() if k in KIND_PARAMS[kind]})
     if fn == "moveToPointStrict":
         block.update(strict=True, contactIn=float(vals.get("contactIn", 0.0)))
-    if kind == "moveToPoint":   # chassis.moveToPoint / Decel / Smooth are lemlib's: they do not hold the path
-        block["holdPath"] = fn in ("moveToPointHard", "moveToPointStrict")
     return block
 
 
@@ -2075,219 +2180,6 @@ def sim_move_to_pose(robot, b, trace, log=None):
     return t
 
 
-# ── hard drive: src/functions.cpp hardDrive / moveToPointHard. Keep the two in step. ──
-# Holds the straight LINE from where the move starts to its point (LemLib's moveToPoint chases the
-# point: knocked aside it heads for it from wherever it is, and in the last 7.5 in it stops steering).
-# It steers at a spot HARD_LOOK_IN further along the line, and its speed is a PD on the distance
-# left along it. Hit -- held up, pushed off the line or jolted -- it fights: stiffer steering, an
-# integral on being off the line, and power that climbs while it is held up. In the simulator
-# nothing hits it, so the fighting only shows when a test pushes the robot.
-HARD_LOOK_IN = 10.0          # steers at a point this far along the line ahead of it
-HARD_FIGHT_LOOK_IN = 3.0     # ... this far while fighting (back onto the line sooner)
-HARD_KP = 30.0               # power per inch still to go
-HARD_LAG_S = 0.10            # the drive lags: it plans from where it will be by then (the D term)
-HARD_MIN = 14.0              # power that keeps it moving at the end
-HARD_SLEW = 20.0             # power it may add per 10 ms (LemLib lateral slew)
-HARD_TURN_KP = 3.0           # turn power per degree off
-HARD_TURN_KD = 14.0          # ... per degree of change in 10 ms
-HARD_TURN_MAX = 90.0
-HARD_TURN_FIRST_DEG = 60.0   # further off than this it turns on the spot before driving on
-HARD_DONE_IN = 0.3           # a stopping move brakes once it will come to rest this close
-HARD_ARRIVED_IN = 0.75       # ... and drives again if it comes to rest further off than this
-HARD_DONE_SPEED = 4.0        # done braking below this speed (in/s) when it will stop close enough ...
-HARD_COAST_S = 0.12          # ... reckoning it rolls on this long at that speed
-HARD_PUSHED_IN = 1.0         # this far off the line = pushed
-HARD_BLOCKED = 0.4           # moving at under this share of the speed it is driven at ...
-HARD_BLOCKED_MS = 120        # ... for this long = held up
-HARD_EXPECT_TAU_S = 0.15     # how fast the expected speed follows the power (a little slower than the drive)
-HARD_FIGHT_MS = 600          # it keeps fighting this long after the last sign of a hit
-HARD_FIGHT_TURN = 2.0        # steering gains are this much stiffer while fighting
-HARD_KI_LINE = 3.0           # degrees of extra steer per inch-second off the line, while fighting
-HARD_KI_LINE_MAX = 25.0      # ... at most
-HARD_PUSH_RATE = 400.0       # power per second added while held up
-HARD_GIVE_UP_MS = 1500       # this long without 0.5 in (or 3 deg) of progress: blocked for good
-HARD_CONTACT_MS = 250        # a contact drive held up this long within contactIn has arrived
-HARD_REDO_OFF_IN = 1.0       # it came to its point further off the line than this: ...
-HARD_REDO_BACK_IN = 8.0      # ... back up this far along the line (at least 4x the miss) and go in again
-HARD_REDOS = 2               # ... at most this many times
-
-
-def sim_move_to_point_hard(robot, b, trace, log=None, events=None):
-    """src/functions.cpp hardDrive. Returns the ms it took. With a list as `events`, what it
-    did is appended: ("fight", ms, why), ("stalled", ms), ("contact", ms), ("arrived", ms),
-    ("redo", ms, inches off the line)."""
-    start = robot.pose()[:2]
-    timeout = b["timeout"]
-    t, outcome = _hard_leg(robot, b, start, timeout, trace, log, events, 0)
-    chained = abs(b.get("minSpeed", 0)) > 0 and abs(b.get("earlyExitRange", 0.0)) > 0
-    for _ in range(HARD_REDOS):
-        if chained or outcome not in ("arrived", "contact") or t >= timeout:
-            break
-        off = _line_off(robot, start, b)
-        if abs(off) <= HARD_REDO_OFF_IN:
-            break
-        # it came to its point off the line (shoved near the end): a tank drive cannot step
-        # sideways, so it backs up along the line and drives in again
-        if events is not None:
-            events.append(("redo", t, round(off, 2)))
-        tx, ty = b["x"], b["y"]
-        ux, uy = _line_dir(start, b, robot)
-        back = max(HARD_REDO_BACK_IN, 4 * abs(off))
-        along = (tx - robot.x) * ux + (ty - robot.y) * uy
-        bx, by = tx - ux * (along + back), ty - uy * (along + back)    # on the line, behind it
-        leg = dict(b, x=bx, y=by, forwards=not b.get("forwards", True), minSpeed=0, earlyExitRange=0,
-                   contactIn=0.0, decelRange=0.0, maxSpeed=min(abs(b.get("maxSpeed", 127)), 80))
-        dt, _ = _hard_leg(robot, leg, robot.pose()[:2], timeout - t, trace, log, events, t)
-        t += dt
-        dt, outcome = _hard_leg(robot, b, start, timeout - t, trace, log, events, t)
-        t += dt
-    return t
-
-
-def _line_dir(start, b, robot):
-    tx, ty = b["x"], b["y"]
-    length = math.hypot(tx - start[0], ty - start[1])
-    if length > 0.5:
-        return (tx - start[0]) / length, (ty - start[1]) / length
-    h = math.radians(robot.th + (0 if b.get("forwards", True) else 180))
-    return math.sin(h), math.cos(h)
-
-
-def _line_off(robot, start, b):
-    ux, uy = _line_dir(start, b, robot)
-    return (robot.x - b["x"]) * uy - (robot.y - b["y"]) * ux
-
-
-def _hard_leg(robot, b, start, timeout, trace, log, events, t0):
-    """One drive along the line from `start` to b's point: (ms, outcome) with outcome
-    "arrived", "contact", "exited" (chained), "stalled" or "timeout"."""
-    fwd = b.get("forwards", True)
-    sgn = 1.0 if fwd else -1.0
-    tx, ty = b["x"], b["y"]
-    top = max(1.0, min(127.0, abs(b.get("maxSpeed", 127))))
-    minS = max(0.0, min(top, abs(b.get("minSpeed", 0))))
-    exitR = abs(b.get("earlyExitRange", 0.0))
-    chained = minS > 0 and exitR > 0
-    decelR, decelS = b.get("decelRange", 0.0), b.get("decelSpeed", 127)
-    contact = b.get("contactIn", 0.0)
-    x0, y0, th0 = robot.pose()
-    ux, uy = _line_dir(start, b, robot)
-    outcome = "timeout"
-    vmax = SPEC.maxVel
-    vFwd = (robot.vl + robot.vr) / 2
-    hr = math.radians(th0)
-    v = vFwd * (math.sin(hr) * ux + math.cos(hr) * uy)          # along the line, toward the point
-    outPrev = max(0.0, min(127.0, sgn * vFwd / vmax * 127))     # rolling in from a chained move
-    vExp = v
-    prevHerr = None
-    blockedMs = 0
-    fightUntil = -1
-    lineI = push = 0.0
-    progAlong, progTh, progT = None, th0, 0
-    px, py = x0, y0
-    t = 0
-    while t < timeout:
-        x, y, th = robot.pose()
-        if t > 0:
-            v = 0.5 * v + 0.5 * ((x - px) * ux + (y - py) * uy) / LOOP_S
-        px, py = x, y
-        along = (tx - x) * ux + (ty - y) * uy                   # still to go along the line
-        off = (x - tx) * uy - (y - ty) * ux                     # + = right of the line
-        goAhead = along - v * HARD_LAG_S
-        if progAlong is None:
-            progAlong = along
-        if chained and along <= exitR:
-            outcome = "exited"
-            break
-        # held up: driven at a speed it is not making
-        if abs(vExp) > 8 and v * math.copysign(1, vExp) < HARD_BLOCKED * abs(vExp):
-            blockedMs += LOOP_S * 1000
-        else:
-            blockedMs = 0
-        blocked = blockedMs >= HARD_BLOCKED_MS
-        if contact > 0 and along <= contact and blockedMs >= HARD_CONTACT_MS:
-            if events is not None:
-                events.append(("contact", t0 + t))
-            outcome = "contact"
-            break
-        if blocked or abs(off) > HARD_PUSHED_IN:
-            if t > fightUntil and events is not None:
-                events.append(("fight", t0 + t, "held up" if blocked else "off the line %.1f" % off))
-            fightUntil = t + HARD_FIGHT_MS
-        fighting = t <= fightUntil
-        if along < progAlong - 0.5 or abs(angle_err(th, progTh)) > 3:
-            progAlong, progTh, progT = along, th, t
-        elif t - progT >= HARD_GIVE_UP_MS:
-            if events is not None:
-                events.append(("stalled", t0 + t))
-            outcome = "stalled"
-            break
-        if not chained and goAhead <= HARD_DONE_IN and along > -HARD_ARRIVED_IN:
-            # brake; done once it is still, close enough (else the next loops drive it in)
-            if abs(v) < HARD_DONE_SPEED and abs(along - v * HARD_COAST_S) <= HARD_ARRIVED_IN:
-                if events is not None:
-                    events.append(("arrived", t0 + t))
-                outcome = "arrived"
-                break
-            vExp = 0.0
-            blockedMs = 0
-            prevHerr = None
-            outPrev = 0.0
-            robot.step(0, 0)
-            if log is not None:
-                log.append((t0 + t, 0.0, 0.0, (robot.vl + robot.vr) / 2, along))
-            t += LOOP_S * 1000
-            trace.append((robot.x, robot.y))
-            continue
-        # steering: at a spot further along the line (pulls it back onto the line)
-        look = HARD_FIGHT_LOOK_IN if fighting else HARD_LOOK_IN
-        cx, cy = tx + ux * (look - along), ty + uy * (look - along)
-        if fighting:
-            lim = HARD_KI_LINE_MAX / max(HARD_KI_LINE, 1e-6)
-            lineI = max(-lim, min(lim, lineI + off * LOOP_S))
-        else:
-            lineI *= 0.98
-        aim = heading_to(x, y, cx, cy, fwd) - HARD_KI_LINE * lineI
-        herr = angle_err(aim, th)
-        gain = HARD_FIGHT_TURN if fighting else 1.0
-        dErr = 0.0 if prevHerr is None else herr - prevHerr
-        prevHerr = herr
-        turnMax = 127.0 if fighting else HARD_TURN_MAX
-        turn = max(-turnMax, min(turnMax, gain * (HARD_TURN_KP * herr + HARD_TURN_KD * dErr)))
-        # speed: a PD on what is left along the line
-        cap = top
-        if decelR > 0 and along < decelR:
-            cap = min(cap, decelS)
-        want = HARD_KP * goAhead + math.copysign(HARD_MIN, goAhead)
-        if chained:
-            want = max(want, minS)
-        want = max(-cap, min(cap, want))
-        if abs(want) > abs(outPrev) + HARD_SLEW:
-            want = math.copysign(abs(outPrev) + HARD_SLEW, want)
-        outPrev = want
-        if blocked and fighting:
-            push = min(127.0, push + HARD_PUSH_RATE * LOOP_S)
-        else:
-            push *= 0.9
-        drive = want + math.copysign(push, want)
-        drive = drive * max(0.0, math.cos(math.radians(herr))) if abs(herr) < HARD_TURN_FIRST_DEG else 0.0
-        throttle = sgn * max(-127.0, min(127.0, drive))
-        if abs(throttle) + abs(turn) > 127:     # the steering comes first
-            throttle = math.copysign(max(0.0, 127 - abs(turn)), throttle)
-        vExp += (sgn * throttle / 127 * vmax - vExp) * LOOP_S / HARD_EXPECT_TAU_S
-        robot.step(throttle + turn, throttle - turn)
-        if log is not None:     # (ms, forward power, turn power, speed in/s, error)
-            log.append((t0 + t, throttle, turn, (robot.vl + robot.vr) / 2, along))
-        t += LOOP_S * 1000
-        trace.append((robot.x, robot.y))
-    return t, outcome
-
-
-def holds_path(b):
-    """True when the robot drives this moveToPoint with the hard drive (holds the line)."""
-    return b.get("kind") == "moveToPoint" and (b.get("strict") or b.get("holdPath", True))
-
-
 # Planning a shot tries many ways in, and they begin the same: most movements it simulates have
 # been simulated before from exactly the same state. Those are looked up instead of run again.
 MOTION_CACHE_MAX = 3000
@@ -2438,6 +2330,40 @@ def sim_swing(robot, b, trace, target, side, headings=None, log=None):
     return t
 
 
+def sim_stall_reset(robot, b, trace):
+    """A stallReset: to (x, y) on odometry -- simulated as a moveToPoint there at its max speed (the brain
+    slows to minSpeed over the last foot) -- then the wall. The caller then snaps the robot to (x, y, theta),
+    as the brain's setPose does. Returns the ms it took (the stall wait and the settle included)."""
+    move = dict(b, minSpeed=0, earlyExitRange=0, decelRange=0,
+                maxSpeed=max(10.0, min(127.0, abs(float(b.get("maxSpeed", STALL_RESET_SPEED))))))
+    ms = sim_move_to_point(robot, move, trace)
+    trace.append((b["x"], b["y"]))
+    # on the wall: the stall has to last stallMs, then it settles (150 ms) and brakes
+    return min(max(0, int(b.get("timeout", 2000))), ms + int(b.get("stallMs", 150)) + 300)
+
+
+def straight_end(pose, b):
+    """Where a driveStraight starting at `pose` ends: that far along (or back along) the heading."""
+    d = abs(float(b["distance"])) * (1 if b.get("forwards", True) else -1)
+    h = math.radians(pose[2])
+    return pose[0] + math.sin(h) * d, pose[1] + math.cos(h) * d
+
+
+def straight_to(pose, x, y):
+    """(distance, forwards) of the driveStraight from `pose` that comes nearest to (x, y): the point is
+    projected onto the heading line, so dragging can only lengthen, shorten or reverse it."""
+    h = math.radians(pose[2])
+    d = (x - pose[0]) * math.sin(h) + (y - pose[1]) * math.cos(h)
+    return round(abs(d), 1), d >= 0
+
+
+def sim_drive_straight(robot, b, trace, log=None):
+    """A driveStraight: simulated as a moveToPoint to the spot that far along the heading."""
+    x, y = straight_end(robot.pose(), b)
+    move = dict(b, x=x, y=y, minSpeed=0, earlyExitRange=0, decelRange=0)
+    return sim_move_to_point(robot, move, trace, log)
+
+
 def simulate(blocks, start, logs=None, times=None, poses=None):
     """Runs the block list through the simulator from `start` = (x, y,
     theta). Returns, per block, (endPose, shape):
@@ -2463,8 +2389,19 @@ def simulate(blocks, start, logs=None, times=None, poses=None):
             Robot.recorder = poses[-1]
         if k == "setPose":
             robot = Robot(b["x"], b["y"], b["theta"])
+        elif k == "stallReset":
+            dur = sim_stall_reset(robot, b, trace)
+            robot = Robot(b["x"], b["y"], b["theta"])
+            shape = ("trace", trace)
+        elif k == "holdTurn":       # on the map: a turn on the spot
+            turn = dict(b, direction="AUTO", minSpeed=0, earlyExitRange=0)
+            dur = sim_turn(robot, turn, trace, b["theta"], None, None, log=log)
+            shape = ("turn", x0, y0, th0, robot.th)
+        elif k == "driveStraight":
+            dur = sim_drive_straight(robot, b, trace, log)
+            shape = ("trace", trace)
         elif k == "moveToPoint":
-            run = sim_move_to_point_hard if holds_path(b) else sim_move_to_point
+            run = sim_move_to_point
             dur = run(robot, b, trace, log) if log is not None \
                 else _cached_motion(run, robot, b, trace)
             shape = ("trace", trace)
@@ -3445,7 +3382,7 @@ def follow_up(blocks, i):
         if kind == "goToMatchload":
             return "matchload"
         moves = moves or kind in MOTIONS or kind in ("goToPin", "shootAtGoal")
-        if kind in ("shootAtGoal", "liftToLevel", "liftCombo", "goToPin"):
+        if kind in ("shootAtGoal", "liftToLevel", "liftToAngle", "liftCombo", "goToPin"):
             break               # the lift is up to those blocks from here on
     return "move" if moves or any(x["kind"] in MOTIONS or x["kind"] in ("goToPin", "shootAtGoal")
                                   for x in blocks[i + 1:]) else None
@@ -4028,6 +3965,8 @@ def claw_left_open(blocks):
             level = b["level"]
             if b.get("position") == "DROP":
                 is_open = False
+        elif k == "liftToAngle":
+            level = None                # not at a level: nothing to drop from
         elif k == "shootToGoal":
             is_open = drops(level)
         elif k == "shootAtGoal":
@@ -4178,9 +4117,11 @@ def step_seconds(b, ms):
         return 0.0, wait + (0.8 if b.get("waitRaise", True) else 0.15)   # 0.15: the claw shutting
     if k == "liftWait":
         return 0.0, 0.3
+    if k in ("stallReset", "driveStraight", "holdTurn"):    # the drive (stall reset: and the settle on the wall)
+        return ms / 1000.0, 0.0
     if k == "homeLift" and b.get("waitLift") == "NO":
         return 0.0, 0.0
-    if k == "liftToLevel":
+    if k in ("liftToLevel", "liftToAngle"):
         return 0.0, 0.8 if b.get("waitLift") == "YES" else 0.0
     return 0.0, extra_seconds(k)
 
@@ -4221,7 +4162,7 @@ def frame_at(frames, seconds):
 # before the pickup or the shot presses into the matchload / goal on purpose, so a stall within
 # CONTACT_IN (or the shot's push + 1.5 in) of its point counts as there.
 CONTACT_IN = 3.0
-_CONTACT_SKIP = ("waitUntilDone", "turnToPoint", "turnToHeading", "liftWait", "liftToLevel", "claw")
+_CONTACT_SKIP = ("waitUntilDone", "turnToPoint", "turnToHeading", "liftWait", "liftToLevel", "liftToAngle", "claw")
 
 
 def strict_drives(sub, b):
@@ -4496,7 +4437,7 @@ def acts_after(blocks, i):
     for b in blocks[i + 1:]:
         if b["kind"] in MOTIONS or b["kind"] in ("goToPin",) + EXPANDED:
             return None
-        if b["kind"] in ("claw", "shootToGoal", "liftToLevel", "liftCombo"):
+        if b["kind"] in ("claw", "shootToGoal", "liftToLevel", "liftToAngle", "liftCombo"):
             return b["kind"]
     return None
 
@@ -4649,7 +4590,7 @@ def plan_warnings(blocks, start):
         elif shape and shape[0] == "swing":
             pts = shape[5]
         # the target itself too: a move cut short by its timeout may never get there
-        target_out = b["kind"] in HAS_POINT and b["kind"] != "setPose" and             (abs(b["x"]) > half or abs(b["y"]) > half)
+        target_out = b["kind"] in HAS_POINT and b["kind"] not in POSE_SETTERS and             (abs(b["x"]) > half or abs(b["y"]) > half)
         if target_out or any(abs(x) > half or abs(y) > half for x, y in pts):
             out.append(f"Block {i + 1} ({b['kind']}) takes the robot outside the field.")
         if b["kind"] in ("moveToPoint", "moveToPose") and not shoots_after(blocks, i):
@@ -4723,7 +4664,7 @@ def plan_warnings(blocks, start):
     for i, b in enumerate(blocks):
         if b["kind"] == "homeLift":
             homing = i if b.get("waitLift") == "NO" else None
-        elif homing is not None and b["kind"] in ("liftToLevel", "liftCombo", "shootToGoal",
+        elif homing is not None and b["kind"] in ("liftToLevel", "liftToAngle", "liftCombo", "shootToGoal",
                                                   "goToPin", "shootAtGoal"):
             out.append(f"Block {i + 1} ({b['kind']}) uses the lift while block {homing + 1} may "
                        "still be homing it: untick Async there.")
@@ -4750,6 +4691,102 @@ SECTION_GAP_IN, SECTION_GAP_DEG = 6.0, 15.0     # further off than this is worth
 
 
 HIDDEN_KEY = "viewHidden"       # on a block: not drawn on the map and not to be grabbed there
+
+
+# -- saved stall-reset poses: measured once, picked by name in any plan --
+RESET_POSES_PATH = os.path.join(HERE, "reset_poses.json")   # {"name": [x, y, theta], ...}
+
+
+def load_reset_poses(path=None):
+    """{name: (x, y, theta)}: the poses saved for the stall reset, in the order they were saved.
+    No file = none saved yet. An entry that is not three numbers is skipped; a file that is not
+    JSON at all raises ValueError (so it is never quietly overwritten with less)."""
+    try:
+        with open(path or RESET_POSES_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as err:
+        raise ValueError(f"{os.path.basename(path or RESET_POSES_PATH)} is not valid JSON: {err}")
+    poses = {}
+    for name, pose in (data.items() if isinstance(data, dict) else ()):
+        if isinstance(pose, list) and len(pose) == 3 and all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose):
+            poses[str(name)] = tuple(float(v) for v in pose)
+    return poses
+
+
+def _write_reset_poses(poses, path=None):
+    write_text_atomic(path or RESET_POSES_PATH,
+                      json.dumps({n: [round(v, 2) for v in p] for n, p in poses.items()}, indent=2))
+
+
+def save_reset_pose(name, pose, path=None):
+    """Save (or replace) the pose `name` = (x, y, theta). The heading is kept in 0..360."""
+    name = name.strip()
+    if not name:
+        raise ValueError("a saved pose needs a name")
+    x, y, th = (float(v) for v in pose)
+    poses = load_reset_poses(path)
+    poses[name] = (x, y, th % 360.0)
+    _write_reset_poses(poses, path)
+    return name
+
+
+def delete_reset_pose(name, path=None):
+    poses = load_reset_poses(path)
+    if poses.pop(name, None) is not None:
+        _write_reset_poses(poses, path)
+
+
+def saved_pose_name(pose, poses):
+    """The name of the saved pose that `pose` = (x, y, theta) is (within 0.05 each), or None."""
+    px, py, pth = (float(v) for v in pose)
+    for name, (x, y, th) in poses.items():
+        if abs(px - x) < 0.05 and abs(py - y) < 0.05 and abs(angle_err(th, pth)) < 0.05:
+            return name
+    return None
+
+
+def reset_pose_name(b, poses):
+    """The name of the saved pose block `b` is set to, or None."""
+    return saved_pose_name((b["x"], b["y"], b["theta"]), poses)
+
+
+# -- saved start poses: where the robot is put down at the start of a routine, picked by name --
+# (kept apart from the stall reset's wall spots, in the same {"name": [x, y, theta]} file format)
+START_POSES_PATH = os.path.join(HERE, "start_poses.json")
+
+
+def load_start_poses(path=None):
+    return load_reset_poses(path or START_POSES_PATH)
+
+
+def save_start_pose(name, pose, path=None):
+    return save_reset_pose(name, pose, path or START_POSES_PATH)
+
+
+def delete_start_pose(name, path=None):
+    delete_reset_pose(name, path or START_POSES_PATH)
+
+
+def plan_json(start, blocks, waypoints):
+    """The plan as it is saved in tools/plans/*.json."""
+    return {"start": list(start), "blocks": [without_view(b) for b in blocks],
+            "waypoints": [[p[0], p[1], p[2] if len(p) > 2 else CURVE] + list(p[3:4]) for p in waypoints]}
+
+
+def copy_name(stem, taken):
+    """A name for a copy of the plan `stem` that is not in `taken` (plan files and autonomous.cpp
+    functions): stem_copy, stem_copy2, stem_copy3, ... A copy of a copy is numbered on, not
+    stem_copy_copy."""
+    base = auto_function_name(re.sub(r"_copy\d*$", "", stem) or "plan") + "_copy"
+    taken = {auto_function_name(t) for t in taken}
+    name, n = base, 1
+    while name in taken:
+        n += 1
+        name = f"{base}{n}"
+    return name
 
 
 def without_view(b):
@@ -4850,7 +4887,7 @@ def section_gap(blocks, start, at, section):
     """(inches, degrees) between where the robot is at index `at` of the plan and where the
     section was recorded from, if that is enough to matter; else None. An empty plan takes the
     section's own start, and a section opening with setPose says where it is itself."""
-    if not blocks or section["blocks"][0]["kind"] == "setPose":
+    if not blocks or section["blocks"][0]["kind"] in POSE_SETTERS:
         return None
     x, y, th = simulate(blocks[:at], tuple(start))[-1][0] if at else start
     ex, ey, eth = section["entry"]

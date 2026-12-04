@@ -1,10 +1,12 @@
 #include "odom_setup.hpp"
 #include "driver_menu.hpp"
+#include "functions.hpp"
 #include "lemlib/api.hpp"
 #include "motors.hpp"
 #include "pros/error.h"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -22,6 +24,14 @@ const int GRAY = 0x777777;
 const int FOOTER_BG = 0x18181F;
 const double PI = 3.14159265358979;
 const double KNOWN_INCHES = 48.0; // distance pushed during WHEEL CAL
+// SPIN CAL: the robot spins itself.
+const double SPIN_TURNS = 5;         // whole turns per run
+const double SPIN_MAX_POWER = 55;    // of 127: faster slips more
+const double SPIN_MIN_POWER = 22;    // slowest, easing into the last turn
+const double SPIN_SLEW = 1.0;        // power it may add per loop (20 ms): no wheel slip at the start
+const uint32_t SPIN_SETTLE_MS = 800; // stopped this long before measuring
+const uint32_t SPIN_STUCK_MS = 1500; // under 10 deg of turning in this long: give up
+const uint32_t SPIN_LIMIT_MS = 45000;
 
 struct Rect {
   int x0, y0, x1, y1;
@@ -39,10 +49,13 @@ Mode mode = Mode::IDLE;
 float fwdZero = 0, sideZero = 0;
 // Start values for the calibration in progress.
 double rotStart = 0; // WHEEL CAL: rotation sensor, degrees
-double rawStart = 0; // SPIN CAL: unscaled IMU rotation, degrees
 double imuStart = 0, fwdStart = 0, sideStart = 0;
 double fwdDiameter = 0; // result of the forward push, kept until the sideways one finishes
 char status[64] = "tap a button";
+// SPIN CAL while it runs
+double spinPower = 0, spinCheckDeg = 0;
+uint32_t spinStarted = 0, spinCheckAt = 0, spinStoppedAt = 0;
+int spinDir = 1; // swaps after every finished run, so two runs compare both directions
 
 float wrap360(float deg) {
   deg = std::fmod(deg, 360.0f);
@@ -78,7 +91,10 @@ void drawButtons() {
     drawButton(kBtn[1], "WHEEL CAL", ORANGE);
     drawButton(kBtn[2], "SPIN CAL", ORANGE);
   } else {
-    drawButton(kBtn[1], "DONE", GREEN);
+    if (mode == Mode::SPIN)
+      drawButton(kBtn[1], "STOP", 0xFF3131);
+    else
+      drawButton(kBtn[1], "DONE", GREEN);
     drawButton(kBtn[2], "CANCEL", 0xFF3131);
   }
 }
@@ -186,11 +202,17 @@ void finishWheelStep() {
 
 void startSpinCal() {
   imuStart = imu.get_rotation();
-  rawStart = imu.rawRotation();
+  if (!std::isfinite(imuStart)) {
+    setStatus("IMU not ready, try again");
+    return;
+  }
   fwdStart = verticalTracking.getDistanceTraveled();
   sideStart = horizontalTracking.getDistanceTraveled();
+  spinPower = spinCheckDeg = 0;
+  spinStarted = spinCheckAt = pros::millis();
+  spinStoppedAt = 0;
   setMode(Mode::SPIN);
-  setStatus("spin whole turns (3+), end facing start");
+  setStatus("spinning %.0f turns - STOP or B aborts", SPIN_TURNS);
 }
 
 // A tracker `d` inches from the turning center sweeps an arc of d * theta (radians)
@@ -199,29 +221,53 @@ void startSpinCal() {
 // clockwise turn, hence the minus), the horizontal wheel is negative behind center (a
 // wheel in front moves right in a clockwise turn, which LemLib reads as negative).
 void finishSpinCal() {
-  // Whole turns made, from the raw IMU. The scale is what the IMU reads per true 360.
-  double rawTurned = imu.rawRotation() - rawStart;
-  double turns = std::round(std::abs(rawTurned) / 360.0);
   double theta = (imu.get_rotation() - imuStart) * PI / 180.0;
   double fwdTravel = verticalTracking.getDistanceTraveled() - fwdStart;
   double sideTravel = horizontalTracking.getDistanceTraveled() - sideStart;
-  if (std::abs(theta) < PI) { // under half a turn is too short to measure an offset
-    printf("ODOM SPIN: only %.1f deg turned - spin at least 3 full turns\n", theta * 180.0 / PI);
-    setMode(Mode::IDLE);
-    setStatus("spin too short (%.0f deg), try again", theta * 180.0 / PI);
-    return;
-  }
   double vOffset = -fwdTravel / theta;
   double hOffset = -sideTravel / theta; // LemLib's horizontal travel is negative to the right
   printf("ODOM SPIN: %.1f deg turned | fwd tracker %.3f in | side tracker %.3f in\n",
          theta * 180.0 / PI, fwdTravel, sideTravel);
   printf("ODOM RESULT: vertical offset = %.3f, horizontal offset = %.3f\n", vOffset, hOffset);
-  // Only meaningful if the spin was a whole number of turns ending where it started.
-  double scale = rawTurned / turns;
-  printf("ODOM RESULT: INERTIAL_SCALE = %.2f (%.0f turns, IMU read %.2f deg raw)\n", scale, turns,
-         rawTurned);
+  spinDir = -spinDir;
   setMode(Mode::IDLE);
-  setStatus("off V %.2f H %.2f  scale %.2f", vOffset, hOffset, scale);
+  setStatus("offset V %.3f  H %.3f  (%.0f deg)", vOffset, hOffset, theta * 180.0 / PI);
+}
+
+void abortSpinCal(const char *why) {
+  driveByHand(0, 0);
+  printf("ODOM SPIN: %s\n", why);
+  setMode(Mode::IDLE);
+  snprintf(status, sizeof(status), "spin stopped: %s", why);
+  drawStatus();
+}
+
+// One loop of the self-spin. The IMU decides when SPIN_TURNS are done.
+void spinCalTick() {
+  const uint32_t now = pros::millis();
+  const double turned = std::abs(imu.get_rotation() - imuStart);
+  if (controller.get_digital(pros::E_CONTROLLER_DIGITAL_B)) return abortSpinCal("B pressed");
+  if (!std::isfinite(turned)) return abortSpinCal("IMU lost");
+  if (spinStoppedAt) { // coasting to rest, then measure
+    driveByHand(0, 0);
+    if (now - spinStoppedAt >= SPIN_SETTLE_MS) finishSpinCal();
+    return;
+  }
+  if (now - spinStarted >= SPIN_LIMIT_MS) return abortSpinCal("took too long");
+  if (now - spinCheckAt >= SPIN_STUCK_MS) {
+    if (turned - spinCheckDeg < 10) return abortSpinCal("robot not turning");
+    spinCheckDeg = turned;
+    spinCheckAt = now;
+  }
+  const double left = SPIN_TURNS * 360 - turned;
+  if (left <= 2) {
+    spinStoppedAt = now;
+    driveByHand(0, 0);
+    return;
+  }
+  spinPower = std::min(spinPower + SPIN_SLEW, std::clamp(0.3 * left, SPIN_MIN_POWER, SPIN_MAX_POWER));
+  const int power = spinDir * static_cast<int>(std::lround(std::max(spinPower, SPIN_MIN_POWER)));
+  driveByHand(power, -power);
 }
 
 } // namespace
@@ -270,16 +316,17 @@ void odomSetupControl() {
           startWheelCal();
         else if (inRect(kBtn[2], x, y))
           startSpinCal();
+      } else if (mode == Mode::SPIN) {
+        if (inRect(kBtn[1], x, y) || inRect(kBtn[2], x, y)) abortSpinCal("STOP tapped");
       } else if (inRect(kBtn[1], x, y)) { // DONE
-        if (mode == Mode::SPIN)
-          finishSpinCal();
-        else
-          finishWheelStep();
+        finishWheelStep();
       } else if (inRect(kBtn[2], x, y)) { // CANCEL
         setMode(Mode::IDLE);
         setStatus("cancelled");
       }
     }
+
+    if (mode == Mode::SPIN) spinCalTick();
 
     if (pros::millis() - lastReadout >= 100) {
       lastReadout = pros::millis();
@@ -287,5 +334,6 @@ void odomSetupControl() {
     }
     pros::delay(20);
   }
+  if (mode == Mode::SPIN) driveByHand(0, 0);
   trackingCalibrationClose();
 }

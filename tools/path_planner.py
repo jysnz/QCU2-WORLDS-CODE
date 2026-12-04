@@ -126,13 +126,49 @@ import os
 import re
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import run_analysis
+import odometry_health
 from planner_core import *  # noqa: F401,F403  (the logic; names, not _private ones)
 
 
 # ─── The window ──────────────────────────────────────────────────────────────
+class ParamFlow:
+    """Lays a block's settings (each one a cell: its name above its box) out in rows that fit the
+    panel. Every row has the same COL-wide columns, so the cells line up from row to row; a wide
+    cell (a long checkbox text) spans as many columns as it needs, and one wider than the whole
+    panel gets its text wrapped. A row that has no room left for the next cell ends there."""
+    COL = 88                    # px: one column (an Entry of 9 characters and its padding)
+
+    def __init__(self, parent, width, row=0):
+        self.parent, self.next = parent, row
+        self.cols = max(1, int(width) // self.COL)
+        self.row, self.used = None, 0
+
+    def place(self, cell, parts):
+        room = self.cols * self.COL
+        need = max(part.winfo_reqwidth() for part in parts) + 12
+        if need > room:         # wider than the panel: wrap its words instead
+            for part in parts:
+                if isinstance(part, (tk.Label, tk.Checkbutton)):
+                    part.config(wraplength=room - 40, justify="left")
+            need = room
+        span = min(self.cols, -(-need // self.COL))
+        if self.row is None or self.used + span > self.cols:
+            self.row = tk.Frame(self.parent, bg=PANEL_BG)
+            self.row.grid(row=self.next, column=0, columnspan=5, sticky="w")
+            for c in range(self.cols):
+                self.row.columnconfigure(c, minsize=self.COL)
+            self.next += 1
+            self.used = 0
+        cell.grid(in_=self.row, row=0, column=self.used, columnspan=span, sticky="w", padx=(6, 0))
+        # The row is a sibling made AFTER this row's first cell, so it is drawn on top of it (Tk stacks later
+        # siblings higher) and would hide it: every cell goes above the row it sits in.
+        cell.lift(self.row)
+        self.used += span
+
+
 class PlannerWindow(tk.Toplevel):
     def __init__(self, master, link):
         super().__init__(master)
@@ -203,7 +239,8 @@ class PlannerWindow(tk.Toplevel):
         # Hiding the window must not leave the robot driving on.
         self.protocol("WM_DELETE_WINDOW", lambda: (self.stopDrive(), self.withdraw()))
 
-        self.clipboard = None          # the block copied with Ctrl+C
+        self.clipboard = None          # the blocks copied with Ctrl+C (a list, in plan order)
+        self.multiSel = set()          # blocks picked with Ctrl+Shift+click (copied together)
         self.hideGlueVar = tk.BooleanVar(value=False)    # View: leave the waitUntilDone rows out
         self.logReader = run_analysis.LogReader()        # the robot's recording of a run, as it arrives
         self.reportAutoVar = tk.BooleanVar(value=True)   # open the run report when a run ends
@@ -821,21 +858,73 @@ class PlannerWindow(tk.Toplevel):
                                  outline=MERGE_GOLD, tags="hidden-note")
         c.tag_lower(box, label)
 
-    # -- copy / paste a block --
+    # -- copy / paste blocks --
+    def pickedBlocks(self):
+        """The blocks Ctrl+C copies, in plan order: those picked with Ctrl+Shift+click, or else the
+        selected one."""
+        picked = sorted(i for i in self.multiSel if 0 <= i < len(self.blocks))
+        if picked:
+            return picked
+        return [self.selected] if self.selected is not None and self.selected < len(self.blocks) else []
+
     def copyBlock(self):
-        if self.selected is not None and self.selected < len(self.blocks):
-            self.clipboard = without_view(copy.deepcopy(self.blocks[self.selected]))
-            self.brainStatus.config(text=f"copied block {self.selected + 1}", fg="#2ECC71")
+        rows = self.pickedBlocks()
+        if not rows:
+            return
+        self.clipboard = [without_view(copy.deepcopy(self.blocks[i])) for i in rows]
+        what = (f"block {rows[0] + 1}" if len(rows) == 1 else
+                f"{len(rows)} blocks ({', '.join(str(i + 1) for i in rows)})")
+        self.brainStatus.config(text=f"copied {what} -- Ctrl+V pastes after the selected block",
+                                fg="#2ECC71")
 
     def pasteBlock(self):
+        """Paste what Ctrl+C copied after the selected block (after the last picked one when several
+        are picked; at the end with none). The pasted blocks come out picked, ready to move on."""
         if not self.clipboard:
             return
+        clip = self.clipboard if isinstance(self.clipboard, list) else [self.clipboard]
+        anchor = max(self.pickedBlocks(), default=None)
         self.pushUndo()
-        at = self.selected + 1 if self.selected is not None else len(self.blocks)
-        self.blocks.insert(at, copy.deepcopy(self.clipboard))
-        self.selected = at
+        at = anchor + 1 if anchor is not None else len(self.blocks)
+        self.blocks[at:at] = [copy.deepcopy(b) for b in clip]
+        self.selected = at + len(clip) - 1
+        self.multiSel = set(range(at, at + len(clip))) if len(clip) > 1 else set()
         self.refreshList()
         self.showParams()
+        self.brainStatus.config(text=f"pasted {len(clip)} block{'' if len(clip) == 1 else 's'} "
+                                     f"at {at + 1}", fg="#2ECC71")
+
+    def _multiClick(self, e):
+        """Ctrl+Shift+click in the block list: add that block to the picked ones (or take it out).
+        The block selected before the first Ctrl+Shift+click is picked too. A plain click goes back
+        to one block."""
+        row = self.listbox.nearest(e.y)
+        if not 0 <= row < len(self._rowMap):
+            return "break"
+        k = self._rowMap[row]
+        if not self.multiSel and self.selected is not None and self.selected != k:
+            self.multiSel.add(self.selected)
+        if k in self.multiSel:
+            self.multiSel.discard(k)
+        else:
+            self.multiSel.add(k)
+        self.selected = k if k in self.multiSel else max(self.multiSel, default=None)
+        self.pending = None
+        self.aimPending = False
+        self._showPicked()
+        self.showParams()
+        self.redrawMap()
+        n = len(self.multiSel)
+        self.brainStatus.config(text=f"{n} block{'' if n == 1 else 's'} picked -- Ctrl+C copies "
+                                     "them, a plain click picks one again", fg="#00F0FF")
+        return "break"     # not the list's own click: that would select only this row
+
+    def _showPicked(self):
+        """Highlight the selected block and every picked one in the list."""
+        self.listbox.selection_clear(0, "end")
+        for k in sorted(self.multiSel | ({self.selected} if self.selected is not None else set())):
+            if k in self._rowMap:
+                self.listbox.selection_set(self._rowMap.index(k))
 
     def _retitle(self):
         self.title("Path Planner -- V5" + (f"  --  {self.planName}" if self.planName else ""))
@@ -918,7 +1007,9 @@ class PlannerWindow(tk.Toplevel):
         icon("panel", "☰", self.toggleSidebar, "Hide / show the side panel  (H)")
         icon("fns", "ƒ", self.toggleFunctions, "Show / hide the robot function badges  (F)")
         icon("pins", "⊙", self.togglePinEdit,
-             "Edit pin locations  (P)  -- drag a pin, tap empty field to add one, right-click to delete")
+             "Edit pin locations  (P)  -- drag a pin, double-click to type x, y, tap empty field to add, right-click to delete")
+        icon("pinreset", "⟲", self.resetPins, "Reset pins to default  (Ctrl+Z undoes it)")
+        self._showIcon("pinreset", False)       # only there while the pins are being edited
         icon("draw", "✎", self.toggleDraw, "Draw a path  (D)")
         icon("apply", "✓", self.applyDrawnPath, "Apply the drawn path to the blocks  (Enter)")
         icon("clear", "✕", self.clearWaypoints, "Clear the points being drawn")
@@ -935,7 +1026,8 @@ class PlannerWindow(tk.Toplevel):
         h = self.map.winfo_height() or MAP_PX
         s, g, m = self.ICON, self.ICON_GAP, 8
         right = w - m - s
-        spots = {"panel": (m, m), "fns": (m, m + s + g), "pins": (m, m + 2 * (s + g)), "draw": (right, m), "apply": (right, m + s + g),
+        spots = {"panel": (m, m), "fns": (m, m + s + g), "pins": (m, m + 2 * (s + g)),
+                 "pinreset": (m, m + 3 * (s + g)), "draw": (right, m), "apply": (right, m + s + g),
                  "clear": (right, m + 2 * (s + g)), "merge": (right, m + 3 * (s + g)),
                  "redo": (right, h - m - 2 * s - g),
                  "undo": (right, h - m - s)}
@@ -948,6 +1040,8 @@ class PlannerWindow(tk.Toplevel):
 
     def _iconAt(self, ex, ey):
         for name, ic in self.icons.items():
+            if ic.get("hidden"):
+                continue
             x0, y0, x1, y1 = ic["box"] or (0, 0, -1, -1)
             if x0 <= ex <= x1 and y0 <= ey <= y1:
                 return name
@@ -958,6 +1052,12 @@ class PlannerWindow(tk.Toplevel):
         fill = self.ICON_ON if ic["on"] else (self.ICON_HOVER if name == self._hoverIcon
                                               else self.ICON_BG)
         self.map.itemconfigure(ic["rect"], fill=fill)
+
+    def _showIcon(self, name, show):
+        ic = self.icons[name]
+        ic["hidden"] = not show
+        for item in (ic["rect"], ic["text"]):
+            self.map.itemconfigure(item, state="normal" if show else "hidden")
 
     def _setIconActive(self, name, on):
         self.icons[name]["on"] = on
@@ -992,7 +1092,10 @@ class PlannerWindow(tk.Toplevel):
             bar.add_cascade(label=title, menu=m)
             return m
 
-        menu("File", [("Save → autonomous.cpp", self.savePlan, "Ctrl+S"),
+        menu("File", [("New route…", self.newRoute, "Ctrl+N"),
+                      None,
+                      ("Save → autonomous.cpp", self.savePlan, "Ctrl+S"),
+                      ("Save a copy as…", self.savePlanCopy, "Ctrl+Shift+S"),
                       ("Load plan…", self.loadPlan, "Ctrl+O"),
                       ("Edit autonomous.cpp function…", self.editAuto, ""),
                       ("Export code", self.exportCode, "Ctrl+E"),
@@ -1003,8 +1106,8 @@ class PlannerWindow(tk.Toplevel):
                       ("Move block up", lambda: self.moveBlock(-1), ""),
                       ("Move block down", lambda: self.moveBlock(1), ""),
                       ("Duplicate block", self.duplicateBlock, "Ctrl+D"),
-                      ("Copy block", self.copyBlock, "Ctrl+C"),
-                      ("Paste block", self.pasteBlock, "Ctrl+V"),
+                      ("Copy block(s)", self.copyBlock, "Ctrl+C"),
+                      ("Paste block(s)", self.pasteBlock, "Ctrl+V"),
                       ("Delete block", self.deleteBlock, "Del"),
                       ("Clear all blocks", self.clearBlocks, ""),
                       None,
@@ -1038,6 +1141,7 @@ class PlannerWindow(tk.Toplevel):
                        ("Pick start pose", self.togglePickStart, ""),
                        ("Send start pose to robot", self.sendStartPose, ""),
                        ("Use robot's pose", self.useRobotPose, ""),
+                       ("Use robot's pose for the selected stall reset", self.useRobotPoseForBlock, ""),
                        ("Reset robot", self.resetRobot, ""),
                        ("Drive with WASD", self.toggleDrive, "")])
         menu("Help", [("Quick start and shortcuts", self.showHelp, "F1")])
@@ -1074,6 +1178,8 @@ class PlannerWindow(tk.Toplevel):
                     ("Delete", "remove the selected block (or drawn point)"),
                     ("Ctrl+Z / Ctrl+Y", "undo / redo"),
                     ("Ctrl+C / Ctrl+V", "copy a block / paste it after the selected one"),
+                    ("Ctrl+Shift+click", "in the block list: pick several blocks (click again to "
+                                         "drop one); Ctrl+C / Ctrl+V copies and pastes them all"),
                     ("Ctrl+D", "duplicate the selected block"))),
                 ("Overlapping paths", (
                     ("Hide all", "takes what is there off the map and locks it there, so a new "
@@ -1115,6 +1221,8 @@ class PlannerWindow(tk.Toplevel):
                 ("Robot", (
                     ("F5", "run the whole plan"), ("F6", "run the selected block"),
                     ("Ctrl+S", "save the plan and write it into autonomous.cpp"),
+                    ("Ctrl+Shift+S", "save a copy of the plan under a new name (new function too)"),
+                    ("Ctrl+N", "start a new, empty autonomous route (new plan file and function)"),
                     ("Ctrl+O / Ctrl+E", "load a plan / export the code"),
                     ("Run all", "first checks the plan (off the field, through a goal, over "
                                 "30 s) and asks before running if it finds something"),
@@ -1154,6 +1262,18 @@ class PlannerWindow(tk.Toplevel):
         self._loadFieldImage()
 
     def _buildMapArea(self, mapFrame):
+        strip = tk.Frame(mapFrame, bg=PANEL_BG, highlightthickness=1, highlightbackground=CARD_BORDER)
+        strip.pack(fill="x", pady=(0, 5))
+        self.healthLabels = []
+        self.healthCodes = None
+        for i, sensor in enumerate(odometry_health.SENSORS):
+            strip.columnconfigure(i, weight=1, uniform="sensor")
+            tk.Label(strip, text=sensor, fg=TEXT, bg=PANEL_BG, anchor="w",
+                     font=("Segoe UI", 9)).grid(row=0, column=i, sticky="ew", padx=9, pady=(4, 0))
+            label = tk.Label(strip, bg=PANEL_BG, anchor="w", font=("Segoe UI", 9, "bold"))
+            label.grid(row=1, column=i, sticky="ew", padx=9, pady=(0, 4))
+            self.healthLabels.append(label)
+        self.showOdomHealth("UUU")
         # The canvas asks for little and takes whatever the window gives it;
         # the square map is fitted inside it (see _relayout).
         self.map = tk.Canvas(mapFrame, width=320, height=320, bg=FIELD_BG, highlightthickness=0)
@@ -1161,6 +1281,7 @@ class PlannerWindow(tk.Toplevel):
         self._buildMapButtons()
         self.map.bind("<Configure>", self._onMapConfigure)
         self.map.bind("<Button-1>", self.onMapPress)
+        self.map.bind("<Double-Button-1>", self.onMapDoubleClick)
         self.map.bind("<B1-Motion>", self.onMapDrag)
         self.map.bind("<ButtonRelease-1>", self.onMapRelease)
         self.map.bind("<Button-3>", self.onMapRightClick)
@@ -1385,6 +1506,10 @@ class PlannerWindow(tk.Toplevel):
                                   activestyle="none", height=9, exportselection=False)
         self.listbox.pack(side="left", fill="both", expand=True)
         self.listbox.bind("<<ListboxSelect>>", self.onSelect)
+        # Ctrl+Shift+click picks several blocks (Ctrl+C copies them all); dragging with the keys
+        # held must not fall through to the list's own drag-select either
+        self.listbox.bind("<Control-Shift-Button-1>", self._multiClick)
+        self.listbox.bind("<Control-Shift-B1-Motion>", lambda e: "break")
 
         def listWheel(e):
             # over the blocks list the wheel scrolls only the list -- "break"
@@ -1417,6 +1542,7 @@ class PlannerWindow(tk.Toplevel):
                                         highlightthickness=1, highlightbackground=CARD_BORDER,
                                         labelanchor="nw")
         self.paramFrame.pack(fill="x", padx=8, pady=(0, 4))
+        self.paramFrame.bind("<Configure>", self._paramResized)
         self.paramWidgets = {}
         self.codeLabel = tk.Label(plan, text="", anchor="w", justify="left", fg="#2ECC71",
                                   bg=PANEL_BG, font=("Consolas", 9), wraplength=450)
@@ -1452,8 +1578,9 @@ class PlannerWindow(tk.Toplevel):
         # goToPin is placed by tapping the map (pickMotion), so it is a card here but not a badge
         # (the plain Shoot and Auto-grab cards are gone: Shoot at goal does the shooting and Grab pin the
         # IR grabbing; their blocks still load from old plans)
-        cards = [(kind, None) for kind in ("liftToLevel", "claw", "homeLift", "homeClawArm",
-                                            "goToPin", "shootAtGoal", "goToMatchload", "odomReset")]
+        cards = [(kind, None) for kind in ("liftToLevel", "liftToAngle", "claw", "homeLift", "homeClawArm",
+                                            "goToPin", "shootAtGoal", "goToMatchload", "odomReset",
+                                            "stallReset", "driveStraight", "holdTurn")]
         cards.extend(("liftCombo", name) for name in LIFT_COMBOS)
         for i, (kind, combo) in enumerate(cards):
             self._functionButton(fgrid, kind, combo).grid(row=i // 3, column=i % 3,
@@ -1461,8 +1588,13 @@ class PlannerWindow(tk.Toplevel):
         for c in range(3):
             fgrid.columnconfigure(c, weight=1, uniform="funcs")
         hint(fn, "Added after the selected block and shown on the map as a badge where the "
-                 "robot is when it runs. liftToLevel uses the scoring levels from Lift Tuner. Grab pin "
-                 "is placed by tapping a pin on the map, Shoot at goal by tapping a goal.")
+                 "robot is when it runs. liftToLevel uses the scoring levels from Lift Tuner; Lift to angle "
+                 "takes any angle you type. Grab pin "
+                 "is placed by tapping a pin on the map, Shoot at goal by tapping a goal. Stall reset "
+                 "drives into a wall until it stalls, then sets the odometry to its x / y / heading: "
+                 "drag its box on the map, type them, or push the robot against the wall and "
+                 "press Use robot's odometry pose. Save a pose by name once and pick it from saved poses "
+                 "in any plan.")
 
         pn = section(add, "pins")
         prow = row(pn, pady=(6, 4))
@@ -1470,7 +1602,9 @@ class PlannerWindow(tk.Toplevel):
                                     command=self.togglePinEdit)
         self.pinEditBtn.pack(side="left")
         tk.Button(prow, text="Reset pins", command=self.resetPins).pack(side="left", padx=6)
-        hint(pn, "Drag a pin to move it, tap empty field to add one, right-click to delete. "
+        hint(pn, "Drag a pin to move it, double-click it to type its x, y, tap empty field to add one, "
+                 "right-click to delete. "
+                 "Ctrl+Z / Ctrl+Y undo and redo pin changes; Reset pins puts the default ones back. "
                  "Grab-pin blocks on a moved pin follow it. Saved in tools/pins.json.")
 
         sm = section(add, "smart planning")
@@ -1507,6 +1641,32 @@ class PlannerWindow(tk.Toplevel):
             .pack(side="left", padx=6)
         tk.Button(r2, text="Reset robot", command=self.resetRobot, fg="#FF6B81") \
             .pack(side="left")
+        # saved starts (tools/start_poses.json): measured once, picked by name in any plan
+        r2s = row(rb, pady=(0, 8))
+        tk.Label(r2s, text="saved starts", fg="#aaa", bg=PANEL_BG,
+                 font=("Segoe UI", 8)).pack(side="left")
+        self.startPoses = {}
+        self.startPoseVar = tk.StringVar(value="")
+        self.startPoseBox = ttk.Combobox(r2s, textvariable=self.startPoseVar, width=22,
+                                         state="readonly", postcommand=self._loadStartPoses)
+        self.startPoseBox.pack(side="left", padx=(6, 4))
+        self.startPoseBox.bind("<<ComboboxSelected>>",
+                               lambda _e: self.applySavedStartPose(self.startPoseVar.get()))
+        tk.Button(r2s, text="Save as…", command=self.saveStartPoseDialog, padx=6, pady=0,
+                  font=("Segoe UI", 8)).pack(side="left", padx=(0, 4))
+        self.startPoseDelBtn = tk.Button(r2s, text="Delete", command=self.deleteSavedStartPose,
+                                         padx=6, pady=0, font=("Segoe UI", 8), state="disabled")
+        self.startPoseDelBtn.pack(side="left")
+        self.startPoseInfo = tk.Label(rb, fg=MUTED, bg=PANEL_BG, font=("Consolas", 8), anchor="w")
+        self.startPoseInfo.pack(fill="x", padx=10, pady=(0, 4))
+        # ...or straight from the robot: put it down on the spot, save, carry it to the next one
+        r2r = row(rb, pady=(0, 8))
+        tk.Button(r2r, text="Save robot's pose…", command=self.saveRobotStartPoseDialog, padx=6,
+                  pady=0, font=("Segoe UI", 8)).pack(side="left")
+        self.startRobotPoseLabel = tk.Label(r2r, fg=MUTED, bg=PANEL_BG, font=("Consolas", 8))
+        self.startRobotPoseLabel.pack(side="left", padx=(8, 0))
+        self._showRobotPoseLabel()
+        self._loadStartPoses()
 
         sz = section(rob, "robot size")
         # Footprint: drawn as a bounding box at the start, the end of the route, the selected
@@ -1594,13 +1754,16 @@ class PlannerWindow(tk.Toplevel):
                              fg=MUTED, bg=PANEL_BG, font=("Segoe UI", 8))
         self.hint.pack(fill="x", padx=10, pady=(0, 8))
 
-    FUNCTION_LABELS = {"liftCombo": ("Lift combo", "play saved combo"), "liftToLevel": ("Lift", "to level"), "claw": ("Claw", "open / close"),
+    FUNCTION_LABELS = {"liftCombo": ("Lift combo", "play saved combo"), "liftToLevel": ("Lift", "to level"), "liftToAngle": ("Lift to angle", "any degrees"), "claw": ("Claw", "open / close"),
                        "homeLift": ("Home lift", "limit switch"), "homeClawArm": ("Home claw arm", "motor end stop"), "shootToGoal": ("Shoot", "to goal"),
                        "autoGrabPin": ("Auto-grab", "IR closes claws"),
                        "shootAtGoal": ("Shoot at goal", "tap goal + side"),
                        "goToMatchload": ("Go to matchload", "tap spot + goal"),
                        "goToPin": ("Grab pin", "drive + grab"),
-                       "odomReset": ("Odom reset", "x/y from walls")}
+                       "odomReset": ("Odom reset", "x/y from walls"),
+                       "stallReset": ("Stall reset", "drive to wall, set pose"),
+                       "driveStraight": ("Drive straight", "so many inches"),
+                       "holdTurn": ("Hold turn", "turn, stay on spot")}
 
     def _functionButton(self, parent, kind, combo=None):
         """A robot-function button: a dark card with a title and a caption that
@@ -1657,8 +1820,12 @@ class PlannerWindow(tk.Toplevel):
         self.bind("<M>", lambda e: None if self._typing() or self.driveMode else self.toggleMerge())
         self.bind("<Control-c>", lambda e: None if self._typing() else self.copyBlock())
         self.bind("<Control-v>", lambda e: None if self._typing() else self.pasteBlock())
+        self.bind("<Control-C>", lambda e: None if self._typing() else self.copyBlock())
+        self.bind("<Control-V>", lambda e: None if self._typing() else self.pasteBlock())
+        self.bind("<Control-n>", lambda e: self.newRoute())
         self.bind("<Control-d>", lambda e: None if self._typing() else self.duplicateBlock())
         self.bind("<Control-s>", lambda e: self.savePlan())
+        self.bind("<Control-Shift-S>", lambda e: self.savePlanCopy())
         self.bind("<Control-o>", lambda e: self.loadPlan())
         self.bind("<Control-e>", lambda e: self.exportCode())
         self.bind("<Control-r>", lambda e: getattr(self, "onReconnect", None) and self.onReconnect())
@@ -2062,8 +2229,8 @@ class PlannerWindow(tk.Toplevel):
     def modeHint(self):
         """(mode, what to do) -- what a click on the map does right now."""
         if self.pinEdit:
-            return ("EDITING PINS", "drag a pin  ·  tap empty field to add  ·  right-click to delete"
-                                    "  ·  P when done")
+            return ("EDITING PINS", "drag a pin  ·  double-click to type x, y  ·  tap empty field to add  ·  right-click to delete"
+                                    "  ·  Ctrl+Z / Ctrl+Y  ·  P when done")
         if self._picking():
             return ("AVOID WHICH PINS?", "tap pins to choose them  ·  A all  ·  Enter done  "
                                          "·  Esc cancel")
@@ -2174,6 +2341,7 @@ class PlannerWindow(tk.Toplevel):
             self.drawRobotMarker(self.robotPose, "#2EFF8C", "", robot=True)
 
     def _paintMap(self):
+        self._syncStartPoseChoice()
         c = self.map
         # planned route: every block's movement, drawn from where the
         # previous block left the robot, so the whole stack reads as one
@@ -2183,7 +2351,7 @@ class PlannerWindow(tk.Toplevel):
         # footprint boxes only at the ends of the route and the selected
         # block -- one per block would bury a drawn path
         lastMove = max((i for i, b in enumerate(self.blocks)
-                        if b["kind"] in PLACED_ON_MAP or b["kind"] == "setPose"), default=None)
+                        if b["kind"] in PLACED_ON_MAP or b["kind"] in POSE_SETTERS), default=None)
         for i, (b, (pose, shape)) in enumerate(zip(self.blocks, sim)):
             if self.isHidden(i):
                 continue
@@ -2209,7 +2377,7 @@ class PlannerWindow(tk.Toplevel):
             swing = shape and shape[0] == "swing"
             if swing and (sel or i == self.hoverSwing) and i != lastMove:
                 self.drawSwingEnd(shape, PATH_SEL)      # where the swing leaves the robot
-            elif sel and not swing and (b["kind"] in PLACED_ON_MAP or b["kind"] == "setPose"):
+            elif sel and not swing and (b["kind"] in PLACED_ON_MAP or b["kind"] in POSE_SETTERS):
                 self.drawRobotBox(pose, PURPLE, width=1, dash=(4, 3))
             if i == lastMove:
                 self.drawRobotBox(pose, END_BOX, width=2)
@@ -2247,6 +2415,14 @@ class PlannerWindow(tk.Toplevel):
                 r = 11 if i == self.selected else 8
                 self.drawPoint(*self.pointPos(i), PURPLE, r=r)
                 self.drawHeadingLine(i, r)
+        for i, b in enumerate(self.blocks):     # a straight drive's end: drag it along its line
+            if b["kind"] == "driveStraight" and not self.isHidden(i):
+                end = self.straightEnd(i)
+                x0, y0 = self.toMap(*self.poseBefore(i)[:2])
+                x1, y1 = self.toMap(*end)
+                if i == self.selected:
+                    self.map.create_line(x0, y0, x1, y1, fill=PATH_SEL, width=2, dash=(2, 4))
+                self.drawPoint(*end, PURPLE, r=11 if i == self.selected else 8)
         ends = [b for i, b in enumerate(self.blocks)
                 if b["kind"] in ("moveToPoint", "moveToPose") and not self.isHidden(i)]
         if ends:
@@ -2298,7 +2474,7 @@ class PlannerWindow(tk.Toplevel):
             stacked.append((px, py))
             col = FUNCTION_COLORS[b["kind"]]
             sel = i == self.selected
-            label = f"{i + 1} " + block_summary(b).replace("liftToLevel", "LIFT") \
+            label = f"{i + 1} " + block_summary(b).replace("liftToLevel", "LIFT").replace("liftToAngle", "LIFT") \
                 .replace("(wait)", "").replace("(+ open claws)", "").upper().strip()
             bx, by = px + 16, py - 16 - n * 20
             c.create_line(px, py, bx, by, fill=col, width=2)
@@ -2439,7 +2615,7 @@ class PlannerWindow(tk.Toplevel):
                 # (taken straight from the pin itself, so it can never land on where the
                 # simulated robot happened to be when its deceleration started)
                 return (b["x"], b["y"], th)
-            if b["kind"] in ("moveToPoint", "moveToPose", "setPose"):
+            if b["kind"] in ("moveToPoint", "moveToPose") + POSE_SETTERS:
                 return (b["x"], b["y"], th)
         return (x, y, th)
 
@@ -2499,16 +2675,23 @@ class PlannerWindow(tk.Toplevel):
             self.syncPointPanel()
             self.redrawMap()
 
-    def pushUndo(self):
-        """Snapshot the plan before a path is applied, for undoPath()."""
-        self.undoStack.append(self.snapshot())
+    def pushUndo(self, snap=None):
+        """Snapshot the plan before a path is applied, for undoPath(). `snap` is one taken
+        earlier, for an edit that only turns out to be one once it is under way."""
+        self.multiSel = set()           # the edit moves blocks about: the picked numbers no longer fit
+        self.undoStack.append(snap or self.snapshot())
         del self.undoStack[:-50]
         self.redoStack = []             # a new edit forks history
 
     def undoPath(self):
         """Ctrl+Z: drop the control point being drawn, or, with none in
-        progress, take back the path that was applied last."""
-        if self.waypoints:
+        progress, take back the path that was applied last. While the pins are
+        being edited it only takes back pin changes: the path is hidden then."""
+        if self.pinEdit:
+            if not self.undoStack or self.undoStack[-1][3] == PINS:
+                self.mapStatus.config(text="no pin changes left to undo")
+                return
+        elif self.waypoints:
             self.undoWaypoint()
             return
         if not self.undoStack:
@@ -2517,19 +2700,34 @@ class PlannerWindow(tk.Toplevel):
         self.restore(self.undoStack.pop())
 
     def snapshot(self):
-        return (copy.deepcopy(self.blocks), list(self.start), self.selected)
+        return (copy.deepcopy(self.blocks), list(self.start), self.selected, list(PINS))
 
     def restore(self, snap):
+        self.multiSel = set()
         self.blocks, start, self.selected = copy.deepcopy(snap[0]), snap[1], snap[2]
         self.start = list(start)
         for v, val in zip(self.startVars, self.start):
             v.set(fmt(val))
         self.replaceOnApply = False
+        pinsChanged = snap[3] != PINS
+        if pinsChanged:
+            if self.pending:            # it may hold the number of a pin that is about to change
+                self.cancelPending()
+            self.drag = None
+            PINS[:] = snap[3]
+            save_pins()
         self.refreshList()
         self.showParams()
+        if pinsChanged:
+            self.redrawMap()
 
     def redoPath(self):
         """Ctrl+Y / Ctrl+Shift+Z: put back what Ctrl+Z last took away."""
+        if self.pinEdit:
+            top = self.redoStack[-1] if self.redoStack else None
+            if not top or top[0] != "plan" or top[1][3] == PINS:
+                self.mapStatus.config(text="no pin changes left to redo")
+                return
         if not self.redoStack:
             return
         kind, item = self.redoStack.pop()
@@ -2654,7 +2852,7 @@ class PlannerWindow(tk.Toplevel):
         # as the blocks describe it -- right-click any of them to round it off.
         pts = [(round(self.start[0], 1), round(self.start[1], 1), STRAIGHT)]
         for b in self.blocks:
-            if b["kind"] in ("moveToPoint", "moveToPose", "setPose"):
+            if b["kind"] in ("moveToPoint", "moveToPose") + POSE_SETTERS:
                 pt = (round(b["x"], 1), round(b["y"], 1), STRAIGHT)
                 if math.hypot(pt[0] - pts[-1][0], pt[1] - pts[-1][1]) > 0.05:
                     pts.append(pt)
@@ -2671,7 +2869,8 @@ class PlannerWindow(tk.Toplevel):
     TURN_DEG = 3.0
     # blocks that move the robot (the rest -- waits, lift, claw -- leave it where it is)
     MOVE_KINDS = ("moveToPoint", "moveToPose", "turnToHeading", "turnToPoint", "swingToHeading",
-                  "swingToPoint", "goToPin", "goToMatchload", "shootAtGoal", "setPose", "odomReset")
+                  "swingToPoint", "goToPin", "goToMatchload", "shootAtGoal", "setPose", "odomReset", "stallReset",
+                  "driveStraight", "holdTurn")
 
     def applyDrawnPath(self):
         """Turn the drawn route into blocks: first point = start pose
@@ -2831,6 +3030,36 @@ class PlannerWindow(tk.Toplevel):
                 return i
         return None
 
+    # -- driveStraight: its end is a handle that slides along the heading line --
+    def straightEnd(self, i):
+        return straight_end(self.poseBefore(i), self.blocks[i])
+
+    def _hitStraightEnd(self, ex, ey, only=None):
+        """A driveStraight whose end is under the cursor (`only`: just that block)."""
+        order = range(len(self.blocks)) if only is None else [only]
+        for i in order:
+            if not 0 <= i < len(self.blocks) or self.blocks[i]["kind"] != "driveStraight" \
+                    or self.isHidden(i):
+                continue
+            px, py = self.toMap(*self.straightEnd(i))
+            if math.hypot(px - ex, py - ey) <= self.HIT_PX:
+                return i
+        return None
+
+    def _dragStraight(self, i, ex, ey):
+        b = self.blocks[i]
+        b["distance"], b["forwards"] = straight_to(self.poseBefore(i), *self.toField(ex, ey))
+        self.codeLabel.config(text=block_code(b))
+        self.syncList()             # redraws the map too
+
+    def _grabStraight(self, i):
+        self.pushUndo()             # so Ctrl+Z puts it back
+        if i != self.selected:
+            self.selected = i
+            self.refreshList()
+            self.showParams()
+        self.drag = ("straight", i)
+
     # Everything on the map is drawn as a dark halo with the bright line
     # on top of it, so a route stays readable wherever it crosses the field
     # render, the grid, or another route.
@@ -2920,6 +3149,7 @@ class PlannerWindow(tk.Toplevel):
                 self.togglePickStart()
         self.pinEdit = not self.pinEdit
         self._setIconActive("pins", self.pinEdit)
+        self._showIcon("pinreset", self.pinEdit)
         self.pinEditBtn.config(relief="sunken" if self.pinEdit else "raised",
                                text="Done editing pins  (P)" if self.pinEdit
                                else "Edit pin locations  (P)")
@@ -2930,14 +3160,21 @@ class PlannerWindow(tk.Toplevel):
             self.refreshList()
             self.showParams()
         self.mapStatus.config(text="edit pins: the path is hidden -- drag a pin to move it, tap "
-                                   "empty field to add one, right-click a pin to delete it"
+                                   "empty field to add one, double-click a pin to type its x, y, "
+                                   "right-click to delete"
                               if self.pinEdit else "pins saved -- the path is back")
         self.redrawMap()
 
     def resetPins(self):
-        if not messagebox.askyesno("Reset pins", "Put every pin back where it started?",
-                                   parent=self):
+        if PINS == DEFAULT_PINS:
+            self.mapStatus.config(text="the pins are already at their default spots")
             return
+        if not messagebox.askyesno("Reset pins", "Put every pin back to its default spot?  Added "
+                                   "pins are removed.  (Ctrl+Z undoes it.)", parent=self):
+            return
+        self.pushUndo()
+        if self.pending:
+            self.cancelPending()
         old = list(PINS)
         PINS[:] = DEFAULT_PINS
         for b in self.blocks:       # a grab-pin block follows its pin to the pin's default spot
@@ -2953,7 +3190,10 @@ class PlannerWindow(tk.Toplevel):
     def _pinPress(self, e):
         """A press in Edit pins mode: pick a pin up, or put a new one down and drag that."""
         i = self.pinAt(e.x, e.y)
+        # a pin picked up is not an edit until it actually moves (a new one already is, below)
+        self._pinSnap = None if i is None else self.snapshot()
         if i is None:
+            self.pushUndo()             # one step for the new pin and wherever it is dragged to
             x, y = self.toField(e.x, e.y)
             PINS.append((round(x, 1), round(y, 1)))
             i = len(PINS) - 1
@@ -2965,6 +3205,11 @@ class PlannerWindow(tk.Toplevel):
         if i >= len(PINS):
             return
         prev = self._pinPrev
+        if (x, y) == tuple(prev):
+            return
+        if self._pinSnap:
+            self.pushUndo(self._pinSnap)
+            self._pinSnap = None
         PINS[i] = (x, y)
         for b in self.blocks:       # grab-pin blocks on this pin go where it goes
             if b["kind"] == "goToPin" and (b["x"], b["y"]) == prev:
@@ -2974,9 +3219,44 @@ class PlannerWindow(tk.Toplevel):
         self.refreshList()
         self.redrawMap()
 
+    def onMapDoubleClick(self, e):
+        """Edit pins: double-click a pin to type where it goes. Anywhere else the second click
+        of a double click is an ordinary press (Tk sends it here instead of to onMapPress)."""
+        i = self.pinAt(e.x, e.y) if self.pinEdit and not self._iconAt(e.x, e.y) else None
+        if i is None:
+            self.onMapPress(e)
+        else:
+            self.typePin(i)
+
+    def typePin(self, i):
+        """Ask for pin i's coordinates and put it there, as one undo step."""
+        x, y = PINS[i]
+        text = f"{x:g}, {y:g}"
+        half = FIELD_IN / 2
+        while True:
+            text = simpledialog.askstring(
+                f"Pin {i + 1}", f"x, y in inches for pin {i + 1}  (-{half:g} to {half:g}):",
+                initialvalue=text, parent=self)
+            if text is None:
+                return
+            try:
+                x, y = (round(float(v), 2) for v in text.replace(",", " ").split())
+                if not (abs(x) <= half and abs(y) <= half):     # also turns nan away
+                    raise ValueError
+                break
+            except ValueError:
+                messagebox.showerror(f"Pin {i + 1}", "Type two numbers on the field, "
+                                     "for example:  24, -48", parent=self)
+        self._pinPrev = tuple(PINS[i])
+        self._pinSnap = self.snapshot()
+        self._pinDrag(i, x, y)          # moves it, with the Grab pin blocks on it
+        save_pins()
+        self.showParams()
+
     def _pinDelete(self, e):
         i = self.pinAt(e.x, e.y)
         if i is not None:
+            self.pushUndo()
             del PINS[i]
             save_pins()
             self.redrawMap()
@@ -3423,7 +3703,17 @@ class PlannerWindow(tk.Toplevel):
             self.syncPointPanel()
             self.redrawMap()
             return
+        if self.selected is not None:          # the selected straight drive's end wins
+            i = self._hitStraightEnd(e.x, e.y, only=self.selected)
+            if i is not None:
+                self._grabStraight(i)
+                return
         i = self._hitBlockPoint(e.x, e.y)      # grab a block's point and drag it
+        if i is None:
+            j = self._hitStraightEnd(e.x, e.y)
+            if j is not None:
+                self._grabStraight(j)
+                return
         if i is not None:
             self.pushUndo()                    # so Ctrl+Z puts a dragged point back
             if i != self.selected:
@@ -3443,6 +3733,12 @@ class PlannerWindow(tk.Toplevel):
             self.drag = ("aim", self.selected)
             self.showParams()
             self.refreshList()
+            return
+        if self.selected is not None and not self.isHidden(self.selected) \
+                and self.blocks[self.selected]["kind"] == "driveStraight":
+            self._grabStraight(self.selected)      # a click (and drag) sets how far
+            self._dragStraight(self.selected, e.x, e.y)
+            self.showParams()
             return
         if self.selected is None or self.isHidden(self.selected) \
                 or self.blocks[self.selected]["kind"] not in HAS_POINT \
@@ -3493,6 +3789,8 @@ class PlannerWindow(tk.Toplevel):
                 self.start[2] = round(math.degrees(math.atan2(e.x - px, py - e.y)) % 360.0, 1)
                 self.startVars[2].set(fmt(self.start[2]))
                 self.redrawMap()
+        elif what == "straight" and i < len(self.blocks):
+            self._dragStraight(i, e.x, e.y)
         elif what == "aim" and i < len(self.blocks):
             self._aimAt(i, e.x, e.y)
             self.codeLabel.config(text=block_code(self.blocks[i]))
@@ -3526,11 +3824,13 @@ class PlannerWindow(tk.Toplevel):
             self.mapStatus.config(text="go to matchload: " + self._matchloadStep())
             return
         if self.drag and self.drag[0] == "pin":
+            if self.undoStack and self.undoStack[-1][3] == PINS:
+                self.undoStack.pop()        # dragged away and back again: nothing to undo
             save_pins()
             self.showParams()
         if self.drag and self.drag[0] in ("start", "starthdg"):
             self.finishStartDrag()
-        if self.drag and self.drag[0] in ("block", "hdg", "aim", "lead"):
+        if self.drag and self.drag[0] in ("block", "hdg", "aim", "lead", "straight"):
             self.showParams()
         if self.drag and self.drag[0] in ("aim", "block"):
             self.aimPending = False         # aimed: the next click drops a point again
@@ -3674,6 +3974,116 @@ class PlannerWindow(tk.Toplevel):
         self.startPlaced = True
         self.redrawMap()
 
+    # -- saved start poses --
+    def _loadStartPoses(self):
+        """Read tools/start_poses.json into the list (again: it may have been saved elsewhere)."""
+        try:
+            self.startPoses = load_start_poses()
+            self._startPoseProblem = ""
+        except ValueError as err:
+            self.startPoses, self._startPoseProblem = {}, str(err)
+        self.startPoseBox.config(values=list(self.startPoses))
+        self._syncStartPoseChoice()
+        return self.startPoses
+
+    def _syncStartPoseChoice(self):
+        """Show the saved start the start pose is (blank when it is none of them)."""
+        var = getattr(self, "startPoseVar", None)
+        if var is None:
+            return
+        name = saved_pose_name(self.start, self.startPoses) or ""
+        if var.get() != name:
+            var.set(name)
+        self.startPoseDelBtn.config(state="normal" if name else "disabled")
+        problem = getattr(self, "_startPoseProblem", "")
+        if problem:
+            text = problem
+        elif name:
+            x, y, th = self.startPoses[name]
+            text = f"{name}: ({x:g}, {y:g}) hdg {th:g}"
+        else:
+            text = "none saved yet" if not self.startPoses else \
+                f"{len(self.startPoses)} saved -- the start pose is none of them"
+        if self.startPoseInfo.cget("text") != text:
+            self.startPoseInfo.config(text=text, fg="#FF6B81" if problem else MUTED)
+
+    def applySavedStartPose(self, name):
+        """Make the saved start `name` the plan's start pose (one undo step)."""
+        pose = self._loadStartPoses().get(name)
+        if pose is None:
+            if name:
+                messagebox.showinfo("Saved starts", f"There is no saved start called {name!r} any "
+                                    "more.", parent=self)
+            return False
+        if self.pending:
+            self.cancelPending()
+        pose = [round(v, 2) for v in pose]
+        if pose != [round(float(v), 2) for v in self.start]:
+            self.pushUndo()
+            self.start = pose
+            for v, val in zip(self.startVars, self.start):
+                v.set(fmt(val))
+        self.startPlaced = True
+        self.redrawMap()
+        return True
+
+    def saveStartPoseDialog(self):
+        """Keep the start pose (as typed in the x / y / hdg boxes) under a name."""
+        self.applyStartPose()           # what is in the boxes, even if Enter was never pressed
+        return self._saveStartPose("Save start", self.start, "the start")
+
+    def saveRobotStartPoseDialog(self):
+        """Keep where the robot's odometry says it is now as a saved start. The plan's own start
+        pose is left alone (Use robot's pose sets that)."""
+        if not self.robotPose:
+            messagebox.showinfo("Save robot's pose", "There is no pose from the robot yet: connect "
+                                "to it and open the planner screen on the brain.", parent=self)
+            return False
+        pose = [round(float(v), 1) for v in self.robotPose]
+        pose[2] = round(pose[2] % 360.0, 1)
+        return self._saveStartPose("Save robot's pose", pose, "the robot's pose")
+
+    def _saveStartPose(self, title, pose, what):
+        """Ask for a name and save `pose` under it (asking first before replacing other numbers)."""
+        poses = self._loadStartPoses()
+        if self._startPoseProblem:
+            messagebox.showerror(title, self._startPoseProblem, parent=self)
+            return False
+        x, y, th = pose
+        typed = simpledialog.askstring(
+            title, f"Name for {what} ({x:g}, {y:g}) hdg {th:g}, e.g. 'red left':",
+            initialvalue=saved_pose_name(pose, poses) or "", parent=self)
+        if not typed or not typed.strip():
+            return False
+        name = typed.strip()
+        if name in poses and saved_pose_name(pose, {name: poses[name]}) is None \
+                and not messagebox.askyesno(
+                    title, f"{name!r} is already saved as ({poses[name][0]:g}, "
+                           f"{poses[name][1]:g}) hdg {poses[name][2]:g}. Replace it?",
+                    parent=self):
+            return False
+        try:
+            save_start_pose(name, pose)
+        except (OSError, ValueError) as err:
+            messagebox.showerror(title, f"The start was NOT saved:\n{err}", parent=self)
+            return False
+        self._loadStartPoses()
+        return True
+
+    def deleteSavedStartPose(self):
+        name = self.startPoseVar.get()
+        if not name or not messagebox.askyesno(
+                "Saved starts", f"Delete the saved start {name!r}? Plans already using it keep "
+                                "their numbers.", parent=self):
+            return False
+        try:
+            delete_start_pose(name)
+        except (OSError, ValueError) as err:
+            messagebox.showerror("Saved starts", str(err), parent=self)
+            return False
+        self._loadStartPoses()
+        return True
+
     def sendStartPose(self):
         self.applyStartPose()
         self.link._send(f"POSE {self.start[0]:.2f} {self.start[1]:.2f} {self.start[2]:.2f}")
@@ -3747,10 +4157,13 @@ class PlannerWindow(tk.Toplevel):
         for i in self._rowMap:
             self.listbox.insert("end", self.rowText(i, self.blocks[i], times))
         self._styleRows()
+        self.multiSel = {i for i in self.multiSel if i < len(self.blocks)}
         if self.selected in self._rowMap:
             row = self._rowMap.index(self.selected)
             self.listbox.selection_set(row)
             self.listbox.see(row)
+        if self.multiSel:
+            self._showPicked()
         self.redrawMap()
 
     def syncList(self):
@@ -3767,7 +4180,9 @@ class PlannerWindow(tk.Toplevel):
                 self.listbox.delete(row)
                 self.listbox.insert(row, text)
                 self.listbox.itemconfig(row, fg=row_color(b["kind"]))
-        want = (self._rowMap.index(self.selected),) if self.selected in self._rowMap else ()
+        want = tuple(sorted(self._rowMap.index(k) for k in
+                            self.multiSel | ({self.selected} if self.selected is not None else set())
+                            if k in self._rowMap))
         if tuple(self.listbox.curselection()) != want:
             self.listbox.selection_clear(0, "end")
             for k in want:
@@ -3777,6 +4192,7 @@ class PlannerWindow(tk.Toplevel):
     def onSelect(self, _e=None):
         self.pending = None
         self.aimPending = False
+        self.multiSel = set()           # a plain click: back to one block
         sel = self.listbox.curselection()
         self.selected = self._rowMap[sel[0]] if sel and sel[0] < len(self._rowMap) else None
         self.showParams()
@@ -4652,7 +5068,7 @@ class PlannerWindow(tk.Toplevel):
                              width=2)
 
     # -- point headings (path.jerryio's per-point heading line) --
-    ROUTE_POINTS = ("moveToPoint", "moveToPose", "setPose")
+    ROUTE_POINTS = ("moveToPoint", "moveToPose") + POSE_SETTERS
     HEADING_STEP = 15.0      # what the rotate buttons turn by, degrees
 
     def turnAfter(self, i):
@@ -4815,6 +5231,10 @@ class PlannerWindow(tk.Toplevel):
         if b["kind"] == "goToMatchload" and (self._picking() or b.get("avoidPins")):
             self._avoidRow(b, self.paramFrame, 0)
             top = 1
+        avail = self._paramWidth()
+        self._paramCols = max(1, avail // ParamFlow.COL)
+        main = ParamFlow(self.paramFrame, avail, top)
+        flows = {self.paramFrame: main}     # one per box the settings go in
         for name in names:
             if name in hidden:
                 continue
@@ -4834,14 +5254,21 @@ class PlannerWindow(tk.Toplevel):
                      "backOffIn": "back off after (in)", "smoothMotion": "smooth motion",
                      "cycles": "cycles (loop)", "homeAsync": "home lift async (to matchload)",
                      "backupIn": "back away (min in)",
-                     "stopIfNoPin": "stop if no pin", "holdPath": "hold path"}.get(name, name)
+                     "distance": "distance (in)",
+                     "holdPosition": "hold position",
+                     "stopIfNoPin": "stop if no pin"}.get(name, name)
             if b["kind"] == "goToMatchload":
                 label = {"x": "matchload x", "y": "matchload y", "level": "scoring position",
                          "forwards": "approach", "goalX": "goal x", "goalY": "goal y",
                          "goalSide": "goal side", "waitLift": "lift async (to goal)",
                          "minSpeed": "min speed", "maxSpeed": "max speed", "push": "push (in)",
                          "timeout": "lift timeout (ms)"}.get(name, label)
-            parent, at, across = self.paramFrame, col, 5
+            if b["kind"] == "stallReset":       # x / y / theta are where the robot is once it stalls
+                label = {"x": "reset x", "y": "reset y", "theta": "reset heading",
+                         "maxSpeed": "max speed", "minSpeed": "min speed (at wall)",
+                         "stallMs": "stalled for (ms)", "stallRpm": "stall below (rpm)",
+                         "timeout": "give up after (ms)"}.get(name, label)
+            box_parent = self.paramFrame
             if groups:
                 title = next(t for t, members in groups if name in members)
                 if title not in boxes:
@@ -4849,14 +5276,14 @@ class PlannerWindow(tk.Toplevel):
                                         bg=PANEL_BG, font=("Segoe UI", 8, "bold"))
                     box.grid(row=top + len(boxes), column=0, columnspan=5, sticky="ew", padx=6,
                              pady=(0, 6))
-                    for c in range(self.GROUP_COLUMNS):     # the same columns in every box
-                        box.columnconfigure(c, minsize=140, uniform="param")
                     boxes[title] = [box, 0]
-                parent, at, across = boxes[title][0], boxes[title][1], self.GROUP_COLUMNS
+                    flows[box] = ParamFlow(box, avail - 24)
+                box_parent = boxes[title][0]
                 boxes[title][1] += 1
-            tk.Label(parent, text=label, fg="#aaa", bg=PANEL_BG,
-                     font=("Segoe UI", 8)).grid(row=(at // across) * 2, column=at % across,
-                                                sticky="w", padx=6)
+            # one cell per setting: its name above its box (ParamFlow puts it where it fits)
+            parent = tk.Frame(box_parent, bg=PANEL_BG)
+            nameLabel = tk.Label(parent, text=label, fg="#aaa", bg=PANEL_BG, font=("Segoe UI", 8))
+            nameLabel.pack(anchor="w")
             if name == "waitLift":
                 var = tk.StringVar(value=b[name])
                 w = tk.Checkbutton(parent, variable=var, onvalue="NO", offvalue="YES",
@@ -4880,8 +5307,8 @@ class PlannerWindow(tk.Toplevel):
                 w = tk.Entry(parent, textvariable=var, width=9, font=("Consolas", 10))
                 w.bind("<Return>", lambda _e, n=name: self.paramChanged(n))
                 w.bind("<FocusOut>", lambda _e, n=name: self.paramChanged(n))
-            w.grid(row=(at // across) * 2 + 1, column=at % across, sticky="w", padx=6,
-                   pady=(0, 4))
+            w.pack(anchor="w", pady=(0, 4))
+            flows[box_parent].place(parent, [nameLabel, w])
             self.paramWidgets[name] = var
             col += 1
         self.tripLabel = None
@@ -4912,8 +5339,7 @@ class PlannerWindow(tk.Toplevel):
         if grouped:         # the on/off options (sensors, drive mode) side by side in one box
             box = tk.LabelFrame(self.paramFrame, text=" pin options ", fg="#aaa", bg=PANEL_BG,
                                 font=("Segoe UI", 8))
-            box.grid(row=((col + 4) // 5) * 2, column=0, columnspan=5, sticky="w", padx=6,
-                     pady=(2, 4))
+            box.grid(row=main.next, column=0, columnspan=5, sticky="w", padx=6, pady=(2, 4))
             for name in grouped:
                 if name == "useVision":
                     continue
@@ -4925,7 +5351,170 @@ class PlannerWindow(tk.Toplevel):
                 w.pack(side="left", padx=(4, 10))
                 self.paramBools[name] = w
                 self.paramWidgets[name] = var
+        self.robotPoseLabel = None
+        if b["kind"] in POSE_SETTERS and not self.pending:
+            # the reset pose straight from the robot's odometry: drive (or push) it against the
+            # wall it will stall on, then take where it says it is
+            prow = tk.Frame(self.paramFrame, bg=PANEL_BG)
+            prow.grid(row=99, column=0, columnspan=5, sticky="w", padx=6, pady=(2, 4))
+            tk.Button(prow, text="Use robot's odometry pose", command=self.useRobotPoseForBlock,
+                      padx=6, pady=0, font=("Segoe UI", 8)).pack(side="left")
+            self.robotPoseLabel = tk.Label(prow, fg=MUTED, bg=PANEL_BG, font=("Consolas", 8))
+            self.robotPoseLabel.pack(side="left", padx=(8, 0))
+            self._showRobotPoseLabel()
+            self._savedPoseRow(b)
         self.codeLabel.config(text=block_code(b))
+
+    def _savedPoseRow(self, b):
+        """Saved poses (tools/reset_poses.json): pick one to fill in x / y / heading, or keep the
+        block's pose under a name -- measured once, used in every plan."""
+        try:
+            poses = load_reset_poses()
+        except ValueError as err:
+            poses, problem = {}, str(err)
+        else:
+            problem = ""
+        srow = tk.Frame(self.paramFrame, bg=PANEL_BG)
+        srow.grid(row=100, column=0, columnspan=5, sticky="w", padx=6, pady=(0, 6))
+        tk.Label(srow, text="saved poses", fg="#aaa", bg=PANEL_BG,
+                 font=("Segoe UI", 8)).pack(side="left")
+        current = reset_pose_name(b, poses) or ""
+        self.savedPoseVar = tk.StringVar(value=current)
+        box = ttk.Combobox(srow, textvariable=self.savedPoseVar, values=list(poses), width=22,
+                           state="readonly")
+        box.pack(side="left", padx=(6, 4))
+        box.bind("<<ComboboxSelected>>",
+                 lambda _e: self.applySavedResetPose(self.savedPoseVar.get()))
+        tk.Button(srow, text="Save as…", command=self.saveResetPoseDialog, padx=6, pady=0,
+                  font=("Segoe UI", 8)).pack(side="left", padx=(0, 4))
+        tk.Button(srow, text="Delete", command=self.deleteSavedResetPose, padx=6, pady=0,
+                  font=("Segoe UI", 8), state="normal" if current else "disabled") \
+            .pack(side="left")
+        info = problem or (f"({poses[current][0]:g}, {poses[current][1]:g}) hdg {poses[current][2]:g}"
+                           if current else "none saved yet" if not poses else "")
+        tk.Label(srow, text=info, fg="#FF6B81" if problem else MUTED, bg=PANEL_BG,
+                 font=("Consolas", 8)).pack(side="left", padx=(8, 0))
+
+    def _poseBlock(self, title):
+        """The selected stall reset (or setPose), or None after saying why there isn't one."""
+        if self.selected is not None and self.selected < len(self.blocks) \
+                and self.blocks[self.selected]["kind"] in POSE_SETTERS:
+            return self.blocks[self.selected]
+        messagebox.showinfo(title, "Select a Stall reset (or setPose) block first.", parent=self)
+        return None
+
+    def _setBlockPose(self, b, x, y, th):
+        """Give the selected pose block (x, y, theta) as one undo step, and show it everywhere."""
+        x, y, th = round(float(x), 1), round(float(y), 1), round(float(th) % 360.0, 1)
+        if (b["x"], b["y"], b["theta"]) == (x, y, th):
+            return
+        self.pushUndo()
+        b["x"], b["y"], b["theta"] = x, y, th
+        self.showParams()           # the boxes, the saved-pose choice and the code line
+        self.refreshList()
+        self.redrawMap()
+
+    def applySavedResetPose(self, name):
+        """The saved pose `name` into the selected stall reset's x / y / heading."""
+        b = self._poseBlock("Saved poses")
+        if b is None or not name:
+            return False
+        try:
+            pose = load_reset_poses().get(name)
+        except ValueError as err:
+            messagebox.showerror("Saved poses", str(err), parent=self)
+            return False
+        if pose is None:
+            messagebox.showinfo("Saved poses", f"There is no saved pose called {name!r} any more.",
+                                parent=self)
+            self.showParams()
+            return False
+        self._setBlockPose(b, *pose)
+        return True
+
+    def saveResetPoseDialog(self):
+        """Keep the selected stall reset's x / y / heading under a name (tools/reset_poses.json)."""
+        b = self._poseBlock("Save pose")
+        if b is None:
+            return False
+        try:
+            poses = load_reset_poses()
+        except ValueError as err:
+            messagebox.showerror("Save pose", str(err), parent=self)
+            return False
+        typed = simpledialog.askstring(
+            "Save pose", f"Name for ({b['x']:g}, {b['y']:g}) hdg {b['theta']:g}, e.g. "
+                         "'left wall, back to the matchload':",
+            initialvalue=reset_pose_name(b, poses) or "", parent=self)
+        if not typed or not typed.strip():
+            return False
+        name = typed.strip()
+        if name in poses and tuple(poses[name]) != (b["x"], b["y"], b["theta"] % 360.0) \
+                and not messagebox.askyesno(
+                    "Save pose", f"{name!r} is already saved as ({poses[name][0]:g}, "
+                                 f"{poses[name][1]:g}) hdg {poses[name][2]:g}. Replace it?",
+                    parent=self):
+            return False
+        try:
+            save_reset_pose(name, (b["x"], b["y"], b["theta"]))
+        except (OSError, ValueError) as err:
+            messagebox.showerror("Save pose", f"The pose was NOT saved:\n{err}", parent=self)
+            return False
+        self.showParams()
+        return True
+
+    def deleteSavedResetPose(self):
+        name = getattr(self, "savedPoseVar", None) and self.savedPoseVar.get()
+        if not name or not messagebox.askyesno(
+                "Saved poses", f"Delete the saved pose {name!r}? Blocks already using it keep "
+                               "their numbers.", parent=self):
+            return False
+        try:
+            delete_reset_pose(name)
+        except (OSError, ValueError) as err:
+            messagebox.showerror("Saved poses", str(err), parent=self)
+            return False
+        self.showParams()
+        return True
+
+    def _paramWidth(self):
+        """The px the settings may use: the panel's width once it is on screen."""
+        width = self.paramFrame.winfo_width()
+        return (width if width > 100 else 470) - 16
+
+    def _paramResized(self, event):
+        """The panel changed width: lay the settings out again if a column more or less fits
+        (not while a box is being typed in -- that would throw the typing away)."""
+        cols = max(1, (event.width - 16) // ParamFlow.COL)
+        if cols != getattr(self, "_paramCols", cols) and not self._typing():
+            self._paramCols = cols
+            self.after_idle(self.showParams)
+
+    def _showRobotPoseLabel(self):
+        """The robot's live odometry pose beside the 'Use robot's odometry pose' button (a stall
+        reset's) and the 'Save robot's pose…' button (the saved starts)."""
+        if self.robotPose:
+            x, y, th = self.robotPose
+            text = f"robot now: ({x:.1f}, {y:.1f}) hdg {th % 360:.1f}"
+        else:
+            text = "no pose from the robot yet"
+        for lbl in (getattr(self, "robotPoseLabel", None), getattr(self, "startRobotPoseLabel", None)):
+            if lbl is not None and lbl.winfo_exists() and lbl.cget("text") != text:
+                lbl.config(text=text)
+
+    def useRobotPoseForBlock(self):
+        """Set the selected stall reset's (or setPose's) x / y / heading to where the robot's
+        odometry says it is now -- e.g. after pushing the robot against the wall it will stall
+        on. One undo step."""
+        b = self._poseBlock("Use robot's pose")
+        if b is None:
+            return False
+        if not self.robotPose:
+            messagebox.showinfo("Use robot's pose", "There is no pose from the robot yet: connect "
+                                "to it and open the planner screen on the brain.", parent=self)
+            return False
+        self._setBlockPose(b, *self.robotPose)
+        return True
 
     CYCLE_TABLE = "Score and speed for each cycle"
 
@@ -5282,7 +5871,15 @@ class PlannerWindow(tk.Toplevel):
     def stop(self):
         self.link._send("PLAN STOP")
 
+    def showOdomHealth(self, codes):
+        if codes != self.healthCodes:
+            self.healthCodes = codes
+            for label, code in zip(self.healthLabels, codes):
+                text, color = odometry_health.STATES[code]
+                label.config(text=f"●  {text}", fg=color)
+
     def connectionLost(self):
+        self.showOdomHealth("SSS" if self.healthCodes != "UUU" else "UUU")
         self.reconnecting = True
         self.onBrainScreen = False
         self.pendingRun = None
@@ -5297,9 +5894,12 @@ class PlannerWindow(tk.Toplevel):
             self.sendSaveLog()          # a new connection: the robot may have restarted
         self.reconnecting = False
         self.onBrainScreen = state["screen"] == "PLANNER"
+        self.showOdomHealth(state.get("health", "UUU"))
         plot = state.get("plot")
         if plot:
-            self.robotPose = (plot["poseX"], plot["poseY"], plot["poseTheta"])
+            pose = (plot["poseX"], plot["poseY"], plot["poseTheta"])
+            self.robotPose = pose if all(map(math.isfinite, pose)) else None
+            self._showRobotPoseLabel()
         if state.get("path"):
             self.robotPath = state["path"]
         elif self.onBrainScreen and (state.get("plan") or ("",))[0] == "IDLE":
@@ -5408,10 +6008,8 @@ class PlannerWindow(tk.Toplevel):
         if not path:
             return False
         try:
-            write_text_atomic(path, json.dumps(
-                {"start": self.start, "blocks": [without_view(b) for b in self.blocks],
-                 "waypoints": [[p[0], p[1], p[2] if len(p) > 2 else CURVE] + list(p[3:4])
-                               for p in self.waypoints]}, indent=2))
+            write_text_atomic(path, json.dumps(plan_json(self.start, self.blocks, self.waypoints),
+                                               indent=2))
         except OSError as err:
             messagebox.showerror("Save", f"The plan was NOT saved:\n{err}", parent=self)
             return False
@@ -5435,6 +6033,94 @@ class PlannerWindow(tk.Toplevel):
             "Save", f"Plan saved.\n\n{'Updated' if replaced else 'Added'} void {name}() in "
                     "src/autonomous.cpp (declared in include/autonomous.hpp).\n\n"
                     f"Call {name}() from runAutonomous() to run it.", parent=self)
+        return True
+
+    def newRoute(self):
+        """File menu (Ctrl+N): start a new, empty autonomous route -- a new tools/plans/<name>.json
+        and a new void <name>() in autonomous.cpp -- and edit it. It starts from the current start
+        pose. The plan open before is kept (asked to save it first if it has unsaved changes)."""
+        if not self.confirmDiscard():
+            return False
+        os.makedirs(PLANS_DIR, exist_ok=True)
+        stems = {os.path.splitext(fn)[0] for fn in os.listdir(PLANS_DIR) if fn.endswith(".json")}
+        functions = set(list_planner_functions())
+        taken = {auto_function_name(t) for t in stems | functions}
+        suggest, n = "new_route", 1
+        while suggest in taken:
+            n += 1
+            suggest = f"new_route{n}"
+        typed = simpledialog.askstring(
+            "New route", "Name of the new route (its plan file and its autonomous.cpp function):",
+            initialvalue=suggest, parent=self)
+        if not typed or not typed.strip():
+            return False
+        name = auto_function_name(typed.strip())
+        path = os.path.join(PLANS_DIR, name + ".json")
+        if os.path.exists(path) or name in functions:
+            messagebox.showerror(
+                "New route", f"There is already a route called {name}.\n\nPick another name, "
+                             "or open that one with File > Load plan.", parent=self)
+            return False
+        if self.pending:
+            self.cancelPending()
+        data = plan_json(self.start, [], [])
+        try:
+            name, _replaced = write_auto_function(name, [], self.start)
+            path = os.path.join(PLANS_DIR, name + ".json")   # a hand-written name gets a suffix
+            write_text_atomic(path, json.dumps(data, indent=2))
+        except OSError as err:
+            messagebox.showerror("New route", f"The route was NOT created:\n{err}", parent=self)
+            return False
+        self.editFunc = name             # Ctrl+S saves into this route from now on
+        self.multiSel = set()
+        self._installPlan(data, os.path.basename(path))
+        self.brainStatus.config(text=f"new route {name}: add blocks, then Ctrl+S saves it",
+                                fg="#2ECC71")
+        messagebox.showinfo(
+            "New route", f"Created {os.path.basename(path)} and an empty void {name}() in "
+                         "src/autonomous.cpp.\n\nAdd blocks, then Ctrl+S saves them into it. "
+                         f"Call {name}() from runAutonomous() to run it.", parent=self)
+        return True
+
+    def savePlanCopy(self):
+        """File menu (Ctrl+Shift+S): save this plan under a new name -- a new tools/plans/<name>.json
+        and a new void <name>() in autonomous.cpp -- and go on editing the copy. The original plan
+        and its function are left as they were."""
+        if not self.blocks:
+            messagebox.showinfo("Save a copy", "There are no blocks to copy yet.", parent=self)
+            return False
+        os.makedirs(PLANS_DIR, exist_ok=True)
+        stems = {os.path.splitext(fn)[0] for fn in os.listdir(PLANS_DIR) if fn.endswith(".json")}
+        functions = set(list_planner_functions())
+        current = self.editFunc or (os.path.splitext(self.planName)[0] if self.planName else "plan")
+        typed = simpledialog.askstring(
+            "Save a copy", "Name of the copy (the plan file and the autonomous.cpp function):",
+            initialvalue=copy_name(current, stems | functions), parent=self)
+        if not typed or not typed.strip():
+            return False
+        name = auto_function_name(typed.strip())
+        path = os.path.join(PLANS_DIR, name + ".json")
+        taken = [what for what, there in (("the plan file " + name + ".json", os.path.exists(path)),
+                                          ("the function " + name + "()", name in functions)) if there]
+        if taken and not messagebox.askyesno(
+                "Save a copy", " and ".join(taken) + " already exist. Overwrite?", parent=self):
+            return False
+        try:
+            write_text_atomic(path, json.dumps(plan_json(self.start, self.blocks, self.waypoints),
+                                               indent=2))
+            name, _replaced = write_auto_function(name, self.flatPlan()[0], self.start)
+        except OSError as err:
+            messagebox.showerror("Save a copy", f"The copy was NOT saved:\n{err}", parent=self)
+            return False
+        # from now on this window edits the copy: Ctrl+S saves over it, not the original
+        self.editFunc = name
+        self.planName = os.path.basename(path)
+        self._retitle()
+        self._markSaved()
+        messagebox.showinfo(
+            "Save a copy", f"Copy saved as {os.path.basename(path)} and void {name}() in "
+                           "src/autonomous.cpp.\n\nYou are now editing the copy. "
+                           f"Call {name}() from runAutonomous() to run it.", parent=self)
         return True
 
     def loadPlan(self):

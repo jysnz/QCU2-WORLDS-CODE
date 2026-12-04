@@ -12,7 +12,7 @@
      "cmd": 1,
      "speed": 100,
      "dur": 700,
-     "mode": 0,
+     "mode": 3,
      "angle": 0,
      "async": 0
     },
@@ -105,23 +105,23 @@
   },
   {
    "name": "Level5",
-   "angle": 359.4,
+   "angle": 460.8,
    "combo": 0,
    "drop": 32.4,
    "dropCombo": -1
   },
   {
    "name": "Level6",
-   "angle": 967.2,
+   "angle": 944.2,
    "combo": 0,
-   "drop": 645.0,
+   "drop": 740.8,
    "dropCombo": -1
   },
   {
    "name": "Level7",
-   "angle": 1443.2,
+   "angle": 1430.6,
    "combo": 0,
-   "drop": 1190.0,
+   "drop": 1206.8,
    "dropCombo": -1
   }
  ],

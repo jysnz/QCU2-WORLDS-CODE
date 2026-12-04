@@ -1,0 +1,71 @@
+{
+  "start": [
+    -58.4,
+    -34.6,
+    43.1
+  ],
+  "blocks": [
+    {
+      "kind": "moveToPoint",
+      "x": -53.0,
+      "y": -29.7,
+      "timeout": 800,
+      "forwards": true,
+      "maxSpeed": 127,
+      "minSpeed": 100.0,
+      "earlyExitRange": 1.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "claw",
+      "clawWhich": "CLAW",
+      "clawState": "ON"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -57.9,
+      "y": -34.6,
+      "timeout": 500,
+      "forwards": false,
+      "maxSpeed": 70.0,
+      "minSpeed": 40.0,
+      "earlyExitRange": 10.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 147.4,
+      "timeout": 2250,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 100.0,
+      "earlyExitRange": 4.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "driveStraight",
+      "distance": 14.0,
+      "forwards": true,
+      "maxSpeed": 50.0,
+      "timeout": 1500
+    },
+    {
+      "kind": "claw",
+      "clawWhich": "CLAW",
+      "clawState": "OFF"
+    }
+  ],
+  "waypoints": []
+}

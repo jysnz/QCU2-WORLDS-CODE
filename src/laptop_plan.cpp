@@ -31,7 +31,9 @@ const std::uint32_t RED = 0xFF4D4D, GRAY = 0x777777, AXIS = 0x2D2D38, FOOTER_BG 
 enum Kind {
     TURN_HDG = 0, TURN_PT, SWING_HDG, SWING_PT, MOVE_PT, MOVE_POSE, WAIT, SET_POSE, WAIT_DONE,
     LIFT_LEVEL, CLAW, HOME_LIFT, GO_PIN, SHOOT, AUTO_GRAB, SHOOT_AT, ODOM_RESET, LIFT_COMBO, HOME_CLAW_ARM,
-    PIN_PICKUP, LIFT_WAIT, KIND_COUNT
+    PIN_PICKUP, LIFT_WAIT, STALL_RESET, DRIVE_STRAIGHT,
+    GO_MATCHLOAD, // never sent: the planner expands it (its number keeps the ones after it in step)
+    LIFT_ANGLE, HOLD_TURN, KIND_COUNT
 };
 enum Status { IDLE = 0, RUNNING = 1, DONE = 2, CANCELLED = 3 };
 
@@ -130,16 +132,11 @@ void runStep(const Step &s) {
                               s.theta, [] { return cancelRun.load() || workerExit.load(); });
             break;
         }
-        if (s.dirIdx == 2) { // hold the path (moveToPointHard): lead = decelSpeed, drift = decelRange
-            moveToPointHard(s.x, s.y, s.timeoutMs,
-                            {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
-                             .earlyExitRange = s.earlyExit},
-                            false, s.drift, s.lead);
-            break;
-        }
-        chassis.moveToPoint(s.x, s.y, s.timeoutMs,
-                            {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
-                             .earlyExitRange = s.earlyExit}, false);
+        // drift = decelRange (0: no slow-down), lead = decelSpeed, sideIdx = ramp stages
+        moveToPointSmooth(s.x, s.y, s.timeoutMs,
+                          {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
+                           .earlyExitRange = s.earlyExit},
+                          s.drift, s.lead, false, std::max(1, int(s.sideIdx)));
         break;
     case MOVE_POSE:
         chassis.moveToPose(s.x, s.y, s.theta, s.timeoutMs,
@@ -151,6 +148,7 @@ void runStep(const Step &s) {
     case WAIT_DONE: waitForPlannerMotion(); break;
     case LIFT_LEVEL: liftRunLevel(s.dirIdx, s.drift > 0.5f, s.sideIdx != 0, s.timeoutMs); break;
     case LIFT_COMBO: liftRunCombo(s.dirIdx, s.sideIdx != 0); break;
+    case LIFT_ANGLE: liftRunAngle(s.theta, s.sideIdx != 0, s.timeoutMs); break; // the theta slot: degrees
     case CLAW: setClawPiston(s.sideIdx == 0); break; // sideIdx 0 = extend (on), 1 = retract (off)
     case SHOOT: shootToGoal(s.timeoutMs); break;
     case HOME_LIFT: // sideIdx 1 = carry on while it comes down
@@ -158,12 +156,14 @@ void runStep(const Step &s) {
         else homeLift(true, [] { return cancelRun.load() || workerExit.load(); });
         break;
     case HOME_CLAW_ARM: homeLiftArm([] { return cancelRun.load() || workerExit.load(); }); break;
-    case GO_PIN:
+    case GO_PIN: // a missed pin does not end the run: it carries on with the next block, as the
+                 // routines written into autonomous.cpp do (goToPin has logged why it missed)
         if (!goToPin(s.x, s.y, s.dirIdx, s.timeoutMs, int(s.maxSpeed), s.forwards,
                      s.earlyExit, s.drift, s.lead, s.sideIdx & 1, !(s.sideIdx & 2),
                      !(s.sideIdx & 4), s.sideIdx & 8, s.minSpeed,
-                     [] { return cancelRun.load() || workerExit.load(); }))
-            cancelRun = true;
+                     [] { return cancelRun.load() || workerExit.load(); }) &&
+            !cancelRun && !workerExit)
+            runlog::event("goToPin did not get the pin: carrying on with the run");
         break;
     case PIN_PICKUP: // sideIdx bits: 1 = fed by the intake, 2 = no claw sensor, 4 = stop the run if no pin,
                      // 8 = drive off without waiting for the lift's raise
@@ -174,6 +174,22 @@ void runStep(const Step &s) {
     case LIFT_WAIT:
         if (!liftWaitDone(s.timeoutMs, [] { return cancelRun.load() || workerExit.load(); }))
             cancelRun = true;
+        break;
+    case STALL_RESET: // drive to (x, y) at max..min speed until it stalls on a wall, then setPose(x, y, theta)
+        waitForPlannerMotion();
+        // exit = the stall time (ms), drift = the stall rpm
+        driveUntilStall(s.x, s.y, s.theta, s.forwards, s.maxSpeed, s.timeoutMs, s.minSpeed, int(s.earlyExit), s.drift,
+                        [] { return cancelRun.load() || workerExit.load(); });
+        break;
+    case HOLD_TURN: // sideIdx 0 = hold position, 1 = just turn
+        waitForPlannerMotion();
+        turnHold(s.theta, s.timeoutMs, s.maxSpeed, s.sideIdx == 0,
+                 [] { return cancelRun.load() || workerExit.load(); });
+        break;
+    case DRIVE_STRAIGHT: // the theta slot carries the inches
+        waitForPlannerMotion();
+        driveStraight(s.forwards ? s.theta : -s.theta, s.timeoutMs, s.maxSpeed,
+                      [] { return cancelRun.load() || workerExit.load(); });
         break;
     default: skipped++; break; // hardware this robot does not have
     }
@@ -246,7 +262,17 @@ const char *statusName(int s) {
     }
 }
 
-void draw(int count, float x, float y, float th) {
+// Order on the screen and wire: heading, vertical tracker, horizontal tracker.
+void readOdomHealth(char (&health)[4]) {
+    const auto status = pros::c::imu_get_status(imu.get_port());
+    if (status == pros::E_IMU_STATUS_ERROR) health[0] = 'F';
+    else if (status & pros::E_IMU_STATUS_CALIBRATING) health[0] = 'C';
+    else health[0] = std::isfinite(imu.get_rotation()) ? 'G' : 'F';
+    health[1] = verticalRotation.rawPosition() != PROS_ERR ? 'G' : 'F';
+    health[2] = horizontalRotation.rawPosition() != PROS_ERR ? 'G' : 'F';
+}
+
+void draw(int count, float x, float y, float th, const char *health) {
     frame.fillRect(0, 0, Canvas::W, Canvas::H, BG);
     frame.fillRoundRect(5, 5, 475, 50, 8, ORANGE);
     frame.text(FONT_MEDIUM, 20, 9, "PATH PLANNER", 0x000000);
@@ -268,7 +294,13 @@ void draw(int count, float x, float y, float th) {
         frame.text(FONT_SMALL, 300, 90, buf, GREEN);
     }
     std::snprintf(buf, sizeof(buf), "x %.1f   y %.1f   heading %.0f", x, y, th);
-    frame.text(FONT_SMALL, 27, 130, buf, CYAN);
+    frame.text(FONT_SMALL, 27, 112, buf, CYAN);
+    const char *names[] = {"IMU", "Vertical", "Horizontal"};
+    for (int i = 0; i < 3; ++i) {
+        const char code = health[i];
+        std::snprintf(buf, sizeof(buf), "%s  %s", names[i], code == 'G' ? "Ready" : code == 'C' ? "Calibrating" : "No signal");
+        frame.text(FONT_SMALL, 27 + 145 * i, 137, buf, code == 'G' ? GREEN : code == 'C' ? ORANGE : RED);
+    }
 
     frame.fillRoundRect(kEdX0, kEdY0, kEdX1, kEdY1, 6, AXIS);
     frame.text(FONT_SMALL, (kEdX0 + kEdX1) / 2, kEdY0 + 13, "BRAIN EDITOR", WHITE, Canvas::CENTER);
@@ -365,6 +397,8 @@ void laptopPlanScreen() {
     pros::Task worker(workerTask, nullptr, "laptop plan");
 
     std::uint32_t lastDraw = 0, lastTrail = 0;
+    std::uint32_t healthSample = 0;
+    char health[4] = {};
     bool wasTouched = true;
     bool drivingNow = false;
     while (true) {
@@ -478,6 +512,10 @@ void laptopPlanScreen() {
 
         if (now - lastDraw >= 100) {
             lastDraw = now;
+            if (!health[0] || now - healthSample >= 1000) {
+                readOdomHealth(health);
+                healthSample = now;
+            }
             int count;
             static char line[3600];
             mtx.take();
@@ -490,8 +528,9 @@ void laptopPlanScreen() {
             for (int i = 0; withTrail && i < n && pos < (int)sizeof(line) - 24; i += stride)
                 pos += std::snprintf(line + pos, sizeof(line) - pos, "%s%.1f,%.1f", i ? ";" : "", trail[i].first, trail[i].second);
             mtx.give();
+            std::snprintf(line + pos, sizeof(line) - pos, "|%lu,%s", (unsigned long)healthSample, health);
             driverMenuPublish(line);
-            draw(count, pose.x, pose.y, pose.theta);
+            draw(count, pose.x, pose.y, pose.theta, health);
         }
         pros::delay(20);
     }
