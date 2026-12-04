@@ -980,7 +980,7 @@ def bool_label(name, value):
 
 GO_TO_PIN_EXIT = 2.0       # goToPin's early exit range when none is given (what the robot always used)
 HAS_POINT = {"turnToPoint", "swingToPoint", "moveToPoint", "moveToPose", "setPose", "goToPin", "stallReset"}
-HAS_HEADING = {"turnToHeading", "swingToHeading", "moveToPose", "setPose", "stallReset"}
+HAS_HEADING = {"turnToHeading", "swingToHeading", "moveToPose", "setPose", "stallReset", "holdTurn"}
 # blocks that tell the robot where it is (the route goes on from the pose they set)
 POSE_SETTERS = ("setPose", "stallReset")
 STALL_RESET_SPEED = 60     # stallReset: its top speed on the way to the wall ...

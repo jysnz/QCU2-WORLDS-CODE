@@ -130,6 +130,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import run_analysis
 import odometry_health
+from robot_health import RobotHealthPanel
 from planner_core import *  # noqa: F401,F403  (the logic; names, not _private ones)
 
 
@@ -1156,7 +1157,8 @@ class PlannerWindow(tk.Toplevel):
                       None,
                       ("Plan tab", lambda: self._showTab(0), ""),
                       ("Add tab", lambda: self._showTab(1), ""),
-                      ("Robot tab", lambda: self._showTab(2), "")])
+                      ("Robot tab", lambda: self._showTab(2), ""),
+                      ("Robot Health tab", lambda: self._showTab(3), "")])
         self.config(menu=bar)
 
     def showHelp(self):
@@ -1385,8 +1387,7 @@ class PlannerWindow(tk.Toplevel):
         tk.Checkbutton(f3, text="Run all starts from the start pose", variable=self.setStartVar,
                        bg=FIELD_BG, activebackground=FIELD_BG).pack(side="left", padx=(10, 0))
 
-        # three tabs, each scrolling on its own: what is in the plan, what can be added to it,
-        # and the robot itself
+        # Each sidebar tab scrolls independently.
         nb = ttk.Notebook(side)
         nb.pack(side="top", fill="both", expand=True)
         self.tabs = nb
@@ -1754,6 +1755,12 @@ class PlannerWindow(tk.Toplevel):
                              fg=MUTED, bg=PANEL_BG, font=("Segoe UI", 8))
         self.hint.pack(fill="x", padx=10, pady=(0, 8))
 
+        self.robotHealth = RobotHealthPanel(tab("Robot Health"), PANEL_BG, TEXT,
+                                           lambda title: nb.tab(3, text=title))
+        self.robotHealth.pack(fill="x", padx=12, pady=8)
+        self.robotHealth.pin_enabled = self.pinSensorVar.get()
+        self.robotHealth.refresh()
+
     FUNCTION_LABELS = {"liftCombo": ("Lift combo", "play saved combo"), "liftToLevel": ("Lift", "to level"), "liftToAngle": ("Lift to angle", "any degrees"), "claw": ("Claw", "open / close"),
                        "homeLift": ("Home lift", "limit switch"), "homeClawArm": ("Home claw arm", "motor end stop"), "shootToGoal": ("Shoot", "to goal"),
                        "autoGrabPin": ("Auto-grab", "IR closes claws"),
@@ -2022,6 +2029,8 @@ class PlannerWindow(tk.Toplevel):
         self.sendSaveLog()
 
     def pinSensorChanged(self):
+        self.robotHealth.pin_enabled = self.pinSensorVar.get()
+        self.robotHealth.refresh()
         try:
             PLAN_CTX["pinSensor"] = bool(self.pinSensorVar.get())   # goToPin's export reads it
             save_pin_sensor(self.pinSensorVar.get())
@@ -4906,7 +4915,7 @@ class PlannerWindow(tk.Toplevel):
         self.showParams()
 
     # -- aiming swings and turns on the map --
-    AIM_KINDS = ("turnToHeading", "swingToHeading")          # aimed by direction
+    AIM_KINDS = ("turnToHeading", "swingToHeading", "holdTurn")      # aimed by direction
     AIM_POINT_KINDS = ("turnToPoint", "swingToPoint")        # aimed by a target point
 
     def aimable(self):
@@ -5005,6 +5014,8 @@ class PlannerWindow(tk.Toplevel):
                                   ("ccw", "direction", "CCW")]))
         if "forwards" in params:
             rows.append(("drive", [("fwd", "forwards", True), ("back", "forwards", False)]))
+        if not rows:            # a hold turn: nothing to choose but its heading
+            return
         px, py = self.toMap(pose0[0], pose0[1])
         c = self.map
         h, gap = 20, 4
@@ -5877,8 +5888,12 @@ class PlannerWindow(tk.Toplevel):
             for label, code in zip(self.healthLabels, codes):
                 text, color = odometry_health.STATES[code]
                 label.config(text=f"●  {text}", fg=color)
+            if hasattr(self, "robotHealth"):
+                self.robotHealth.legacy_odom = codes
+                self.robotHealth.refresh()
 
     def connectionLost(self):
+        self.robotHealth.check_freshness(False)
         self.showOdomHealth("SSS" if self.healthCodes != "UUU" else "UUU")
         self.reconnecting = True
         self.onBrainScreen = False
@@ -5929,6 +5944,9 @@ class PlannerWindow(tk.Toplevel):
                     if now - self._idleSince > 1.0:
                         self._endRun(self._idleSince, "CANCELLED")
         self.planStatus = (status, idx, count)
+        if self.robotHealth.plan != self.planStatus:
+            self.robotHealth.plan = self.planStatus
+            self.robotHealth.refresh()
         self.checkPendingRun(count)
         # The robot sends a state 20 times a second whether or not anything
         # moved; redrawing an identical map just makes it shimmer.

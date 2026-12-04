@@ -49,6 +49,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import lift_tuner as lt  # noqa: E402  (palette, widgets and the USB helpers)
 import odometry_health
+import robot_health
 from tracking_calibration import CalibrationPanel, parse_odometry
 from vexcom_link import VexcomLink, find_vexcom, is_controller_port  # noqa: E402  (laptop plugged into the controller)
 
@@ -449,7 +450,7 @@ class Link(lt.SerialLink):
                 self.dead = True
                 return
             for line in stream.feed(raw) if raw else []:
-                if line.startswith("RUI|"):
+                if line.startswith(("RUI|", "HEALTH|")):
                     if self.debug:
                         print("<", line)
                     self.lines.put(line)
@@ -477,6 +478,7 @@ class FakeRobot:
         self.dist = dict(ref=100, offset=-60, claw=0, frames=412, bad=0, raw=73, note="", note_until=0.0)
         self.sent = []
         self.t_state = 0.0
+        self.t_health = 0.0
         self.t_test = None
         self.tests = [(f"{p}{i + 1}", port, rev, 0) for p, ports in
                       (("L", [-8, 9, 10, -11, 12]), ("R", [-3, 4, -5, 6, -7]))
@@ -659,6 +661,11 @@ class FakeRobot:
         if now - self.t_state >= 0.15:
             self.t_state = now
             self.lines.put(self._line())
+        if self.screen == "PLANNER" and now - self.t_health >= 0.5:
+            self.t_health = now
+            payload = (f"HEALTH|{int(now * 1000) & 0xffffffff}|P|GGGG|O|86|1100|"
+                       "3G;4R;5G;6G;7G#8G;9G;10S;11G;12G#14I;18I#17I;16I#19X")
+            self.lines.put(f"{payload}|*{sum(map(ord, payload)) % 256:02X}")
 
     def close(self):
         pass
@@ -857,7 +864,8 @@ class App(lt.tk.Tk):
             try:
                 if getattr(self, "_closing", None) is not None:
                     self._closing.join()        # the old link lets go of the port first
-                result["link"] = VexcomLink(port, vexcom, self.debug) if vexcom else Link(port, self.debug)
+                result["link"] = (VexcomLink(port, vexcom, self.debug, keep=("RUI|", "HEALTH|"))
+                                  if vexcom else Link(port, self.debug))
             except Exception as e:  # noqa: BLE001
                 result["error"] = e
 
@@ -1012,10 +1020,23 @@ class App(lt.tk.Tk):
                 self.mirror.show("PLANNER", self.data)
                 if self.planner:
                     self.planner.showOdomHealth("SSS")
+        if self.planner:
+            self.planner.robotHealth.check_freshness(self.link is not None)
         self._polled_at = time.monotonic()
         self.after(40, self.poll)
 
     def on_line(self, line):
+        if line.startswith("HEALTH|"):
+            sample = robot_health.parse_sample(line)
+            if sample:
+                self.got_line = True
+                if sample.mode == "A" and self.planner is None:
+                    self._open_planner()
+                    if self.planner:
+                        self.planner._showTab(3)
+                if self.planner:
+                    self.planner.robotHealth.receive(sample)
+            return
         parsed = parse_rui(line)
         if not parsed:
             return
@@ -1114,20 +1135,23 @@ class App(lt.tk.Tk):
             pass
 
     # -- the map planner (tools/path_planner.py, debi's) --
+    def _open_planner(self):
+        try:
+            from path_planner import PlannerWindow
+        except Exception as e:  # noqa: BLE001
+            self.lblNote.configure(text=f"path_planner.py failed to load: {e}", fg=C.danger)
+            return
+        self.planner = PlannerWindow(self, PlannerLink(self))
+        self.planner.onReconnect = self.connect
+        self.planner.bind("<Destroy>", lambda e: setattr(self, "planner", None) if e.widget is self.planner else None)
+        for line in self._log_backlog:
+            self.planner.feedLogLine(line)
+        self._log_backlog = []
+
     def _to_planner(self, parsed):
         screen, data = parsed
         if screen == "PLANNER" and self.planner is None:
-            try:
-                from path_planner import PlannerWindow
-            except Exception as e:  # noqa: BLE001  (a missing PIL / syntax error should say so, not crash the window)
-                self.lblNote.configure(text=f"path_planner.py failed to load: {e}", fg=C.danger)
-                return
-            self.planner = PlannerWindow(self, PlannerLink(self))
-            self.planner.onReconnect = self.connect
-            self.planner.bind("<Destroy>", lambda e: setattr(self, "planner", None) if e.widget is self.planner else None)
-            for line in self._log_backlog:
-                self.planner.feedLogLine(line)
-            self._log_backlog = []
+            self._open_planner()
         if self.planner is None:
             return
         if screen == "PLANNER":

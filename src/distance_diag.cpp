@@ -375,6 +375,15 @@ void distanceStartReader() {
     static pros::Task reader(readerTask, nullptr, "distance link");
 }
 
+char distanceHealth() {
+    const auto data = snapshot();
+    if (data.portError || !data.bytes) return 'X';
+    if (!data.frames) return 'B';
+    if (pros::millis() - data.lastFrameMs > 300) return 'S'; // same freshness as distanceReadMm
+    if (data.filtered[0] == VALUE_SENSOR_ERROR) return 'F';
+    return data.filtered[0] == VALUE_NO_TARGET ? 'O' : 'G';
+}
+
 int distanceReadMm(int sensor, int maxAgeMs) {
     if (sensor < 0 || sensor >= SLOTS) return VALUE_SENSOR_ERROR;
     Link L = snapshot();

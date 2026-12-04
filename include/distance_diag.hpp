@@ -42,6 +42,9 @@ constexpr int DISTANCE_DEFAULT_OFFSET_MM = -60;
 // open. The page starts it too. Call once from initialize(); safe to repeat.
 void distanceStartReader();
 
+// Claw sensor 0: G reading, O no target, F missing, S stale, B malformed, X link down.
+char distanceHealth();
+
 // Filtered distance of `sensor` (0..2) in mm with its calibration offset added. Returns -1 when there is no
 // target or no recent frame (older than maxAgeMs), -2 when that sensor is dead or unused.
 int distanceReadMm(int sensor = 0, int maxAgeMs = 300);

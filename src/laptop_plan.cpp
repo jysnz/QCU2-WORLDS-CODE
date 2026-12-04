@@ -13,6 +13,7 @@
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
 #include "run_log.hpp"
+#include "robot_health.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -260,16 +261,6 @@ const char *statusName(int s) {
     case CANCELLED: return "CANCELLED";
     default: return "IDLE";
     }
-}
-
-// Order on the screen and wire: heading, vertical tracker, horizontal tracker.
-void readOdomHealth(char (&health)[4]) {
-    const auto status = pros::c::imu_get_status(imu.get_port());
-    if (status == pros::E_IMU_STATUS_ERROR) health[0] = 'F';
-    else if (status & pros::E_IMU_STATUS_CALIBRATING) health[0] = 'C';
-    else health[0] = std::isfinite(imu.get_rotation()) ? 'G' : 'F';
-    health[1] = verticalRotation.rawPosition() != PROS_ERR ? 'G' : 'F';
-    health[2] = horizontalRotation.rawPosition() != PROS_ERR ? 'G' : 'F';
 }
 
 void draw(int count, float x, float y, float th, const char *health) {

@@ -83,6 +83,7 @@ uint32_t lastSampleMs[SENSOR_COUNT];
 uint32_t stalls[SENSOR_COUNT];  // how many times each sensor stalled and was restarted (shown on USB)
 uint32_t lastFrameMs = 0;
 uint32_t lastTryMs = 0;
+int xshutPin = -1;  // one sensor: the XSHUT_PINS entry its XSHUT turned out to be on (-1 = not found)
 
 void sendFrame() {
   int d[SLOTS], r[SLOTS];
@@ -105,7 +106,8 @@ void sendFrame() {
   digitalWrite(RS485_DE_RE, LOW);
 
   // The USB console shows one sensor only (CONSOLE_SENSOR); the RS-485 frame above keeps all three slots.
-  if (PLOT_SENSOR < 0) Serial.printf("D:%d R:%d\n", d[CONSOLE_SENSOR], r[CONSOLE_SENSOR]);
+  // XSHUT: 1 = the XSHUT pin was detected (one sensor, see findXshutPin), 0 = it was not
+  if (PLOT_SENSOR < 0) Serial.printf("D:%d R:%d XSHUT:%d\n", d[CONSOLE_SENSOR], r[CONSOLE_SENSOR], xshutPin >= 0 ? 1 : 0);
 }
 
 // --- Diagnostics (USB Serial Monitor only; every line starts with "#", so it is not mistaken for a frame) --
@@ -198,6 +200,37 @@ void printBootDiagnostics() {
                   XSHUT_PINS[0]);
 }
 
+// One sensor: finds which of XSHUT_PINS its XSHUT is wired to. All are driven high, then each is pulled low
+// in turn: the pin that makes the sensor vanish from the bus (and come back when raised) is the one. Nothing
+// else may be wired to those pins.
+void findXshutPin(bool print) {
+  for (int pin : XSHUT_PINS) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, HIGH);
+  }
+  delay(10);
+  if (!i2cAnswers(0x29)) {
+    if (print) Serial.println("# XSHUT search: nothing answers at 0x29 with every XSHUT pin high. Check VIN, GND, SDA, SCL.");
+    return;
+  }
+  for (int pin : XSHUT_PINS) {
+    digitalWrite(pin, LOW);
+    delay(10);
+    bool gone = !i2cAnswers(0x29);
+    digitalWrite(pin, HIGH);
+    delay(10);
+    bool back = i2cAnswers(0x29);
+    if (print) Serial.printf("# XSHUT search: GPIO%d low -> sensor %s\n", pin, gone ? "off: XSHUT IS HERE" : "still answers");
+    if (gone && back) {
+      xshutPin = pin;
+      return;
+    }
+  }
+  if (print)
+    Serial.println("# XSHUT search: none of those pins switches the sensor off. XSHUT is unwired, on another pin, or "
+                   "its wire is broken.");
+}
+
 // A sensor stopped mid-transfer can hold SDA low, and then nothing on the bus answers until it is clocked
 // free: up to 9 clocks on SCL let it finish the byte, then a STOP releases the bus.
 void i2cRecoverBus() {
@@ -231,10 +264,11 @@ void restartStalled(int i) {
   filtered[i] = rawValue[i] = VALUE_SENSOR_ERROR;
   i2cRecoverBus();
   if (SENSOR_COUNT > 1 || DRIVE_XSHUT_HIGH_FOR_ONE_SENSOR) {
-    digitalWrite(XSHUT_PINS[i], LOW);  // with several sensors startSensors() raises it again, one at a time
+    const int pin = SENSOR_COUNT == 1 && xshutPin >= 0 ? xshutPin : XSHUT_PINS[i];
+    digitalWrite(pin, LOW);  // with several sensors startSensors() raises it again, one at a time
     delay(10);
     if (SENSOR_COUNT == 1) {
-      digitalWrite(XSHUT_PINS[i], HIGH);
+      digitalWrite(pin, HIGH);
       delay(10);  // the VL53L0X boots in about 1.2 ms after XSHUT rises
     }
   }
@@ -263,7 +297,18 @@ void startSensors() {
   if (!anyMissing) return;
 
   if (SENSOR_COUNT == 1) {
+    if (DRIVE_XSHUT_HIGH_FOR_ONE_SENSOR) {
+      if (xshutPin < 0) findXshutPin(beginDebug);
+      if (xshutPin >= 0) {  // a hardware reset first: it frees a sensor left stuck by an earlier run
+        digitalWrite(xshutPin, LOW);
+        delay(10);
+        digitalWrite(xshutPin, HIGH);
+        delay(10);
+      }
+    }
     sensorOk[0] = beginSensor(0);
+    if (sensorOk[0] && xshutPin >= 0) Serial.printf("# sensor 0 started (XSHUT on GPIO%d)\n", xshutPin);
+    if (sensorOk[0] && xshutPin < 0) Serial.println("# sensor 0 started (XSHUT pin not identified)\n");
     return;
   }
   // Only the sensors that are not running are reset; running ones keep their address.
@@ -301,12 +346,13 @@ void setup() {
   digitalWrite(RS485_DE_RE, LOW);
   Serial2.begin(BAUD, SERIAL_8N1, RS485_RX, RS485_TX);
   Serial.begin(115200);  // USB, for checking the readings on a laptop
-  // One sensor: drive its XSHUT pin high. A sensor wired the debi way (XSHUT on GPIO25) whose board has no
-  // pull-up on XSHUT would otherwise stay in reset and be invisible on the bus. If nothing is wired to that
-  // pin this does nothing.
+  // One sensor: drive every possible XSHUT pin high. A sensor whose XSHUT is on any of them, on a board with no
+  // pull-up there, would otherwise stay in reset and be invisible on the bus. startSensors() then finds which.
   if (SENSOR_COUNT == 1 && DRIVE_XSHUT_HIGH_FOR_ONE_SENSOR) {
-    pinMode(XSHUT_PINS[0], OUTPUT);
-    digitalWrite(XSHUT_PINS[0], HIGH);
+    for (int pin : XSHUT_PINS) {
+      pinMode(pin, OUTPUT);
+      digitalWrite(pin, HIGH);
+    }
   }
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setTimeOut(I2C_TIMEOUT_MS);

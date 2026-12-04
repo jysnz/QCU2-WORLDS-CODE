@@ -17,6 +17,7 @@
 #include "laptop_plan.hpp"
 #include "path_planner.hpp"
 #include "run_log.hpp"
+#include "robot_health.hpp"
 #include "pros/misc.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
@@ -201,39 +202,11 @@ bool motorMonitorLeaveRequested() {
     return motorMonitor && driverMenuLeaveRequested();
 }
 
-static std::string motorSnapshot(uint32_t now, uint32_t (&slowSince)[22]) {
-    const pros::AbstractMotor *groups[] = {&left_motor_group, &right_motor_group, &lift, &intake2, &claw_arm};
-    std::string line = "RUI|MOTORS|";
-    for (const auto *group : groups) {
-        if (group != groups[0]) line += '#';
-        for (int i = 0; i < group->size(); ++i) {
-            int port = std::abs(group->get_port(i));
-            double rpm = group->get_actual_velocity(i);
-            int mv = group->get_voltage(i);
-            auto gear = group->get_gearing(i);
-            int rated = gear == pros::MotorGears::blue ? 600 : gear == pros::MotorGears::red ? 100 : 200;
-            char state = 'X';
-            int reading = 0;
-            if (port >= 1 && port <= 21 && std::isfinite(rpm) && mv >= -12000 && mv <= 12000 &&
-                gear != pros::MotorGears::invalid) {
-                reading = std::lround(rpm);
-                double expected = rated * std::abs(mv) / 12000.0;
-                if (std::abs(mv) < 1800) state = std::abs(rpm) < 5 ? 'I' : 'C';
-                else if (std::abs(rpm) >= expected * 0.55) state = 'G';
-                else {
-                    if (!slowSince[port]) slowSince[port] = now;
-                    state = now - slowSince[port] < 500 ? 'A' : std::abs(rpm) < expected * 0.1 ? 'R' : 'S';
-                }
-            }
-            if (port >= 1 && port <= 21 && state != 'A' && state != 'R' && state != 'S') slowSince[port] = 0;
-            line += sf("%s%d,%d,%c", i ? ";" : "", port, reading, state);
-        }
-    }
-    return line;
-}
 
 static void linkWriter(void *) {
     uint32_t slowSince[22] = {};
+    uint32_t healthMs = 0;
+    bool healthActive = false;
     std::string sent;
     uint32_t sentMs = 0;
     while (true) {
@@ -244,10 +217,12 @@ static void linkWriter(void *) {
         if (runlog::sending()) ms = std::max(ms, 500); // a recording is going out: leave it most of the link
         if (!fieldctl::vexnet()) {
             const uint32_t now = pros::millis();
+            const bool autonomous = pros::competition::is_autonomous() && !pros::competition::is_disabled();
+            const bool health = autonomous || (driverMenuActive && s.rfind("RUI|PLANNER|", 0) == 0);
             if (motorMonitor && s == "RUI|MOTORS|") {
                 s = motorSnapshot(now, slowSince);
                 ms = std::max(ms, 250);
-            } else {
+            } else if (!health) {
                 std::fill_n(slowSince, 22, 0);
             }
             if (s != sent || now - sentMs >= kLinkHeartbeatMs) {
@@ -255,6 +230,11 @@ static void linkWriter(void *) {
                 sent = s;
                 sentMs = now;
             }
+            if (health && (!healthActive || now - healthMs >= 500)) {
+                printf("%s\n", robotHealthSnapshot(now, autonomous, slowSince).c_str());
+                healthMs = now;
+            }
+            healthActive = health;
             liftTuningSendTelemetry(); // only prints while the lift tuner window is open
         }
         pros::delay(ms);
