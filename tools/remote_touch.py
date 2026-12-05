@@ -73,8 +73,8 @@ TOOL_NAMES = {"PID": "PID TUNING", "PLANNER": "PATH PLANNER", "LIFT": "LIFT TUNE
               "DISTANCE": "DISTANCE SENSOR", "ODOM": "ODOM SETUP"}
 HOME_ITEMS = [("DRIVE", "joystick driving"), ("PID TUNING", "angular + lateral"), ("PATH PLANNER", "drive to a point"),
               ("TEST MOTORS", "drivetrain, 2 s each"), ("LIFT TUNER", "levels, combos, angles"),
-              ("INTAKE TUNER", "combos on L1 / L2"), ("MOTOR TEMPS", "every motor, live"),
-              ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate"), ("MOTOR MONITOR", "live RPM")]
+              ("MOTOR MONITOR", "live RPM"), ("MOTOR TEMPS", "every motor, live"),
+              ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate")]
 
 
 def hx(c):
@@ -86,8 +86,6 @@ def in_rect(r, x, y):
 
 
 def item_rect(i):
-    if i == 9:
-        return (306, 12, 463, 42)
     col_w = (GRID_X1 - GRID_X0 - (COLS - 1) * GAP) // COLS
     x0 = GRID_X0 + (i % COLS) * (col_w + GAP)
     y0 = GRID_Y0 + (i // COLS) * (ROW_H + GAP)
@@ -259,10 +257,9 @@ class Mirror(tk.Canvas):
             x0, y0, x1, y1 = item_rect(i)
             self.rrect(x0, y0, x1, y1, 8, CARD, AXIS)
             self.rrect(x0, y0, x0 + 5, y1, 3, CYAN)
-            self.text(x0 + 14, y0 + 5, label, WHITE, 18, max_w=x1 - 24 - (x0 + 14))   # clear of the ">"
-            if i != 9:
-                self.text(x0 + 14, y1 - 20, sub, GRAY, 12, max_w=x1 - x0 - 24)
-            self.text(x1 - 16, y0 + 6, ">", CYAN, 12)
+            self.text(x0 + 14, y0 + 5, label, WHITE, 18, max_w=x1 - 13 - (x0 + 14))   # clear of the ">"
+            self.text(x0 + 14, y1 - 20, sub, GRAY, 12, max_w=x1 - x0 - 24)
+            self.text(x1 - 12, y0 + 6, ">", CYAN, 12)
         self.footer("To leave a tool, hold the top-right corner of this screen for 1 second.", GRAY)
 
     @staticmethod
@@ -274,10 +271,10 @@ class Mirror(tk.Canvas):
         return ORANGE if temp >= WARM_C else CYAN
 
     def draw_motors(self, data):
-        self.header("MOTOR MONITOR", "Controller active")
+        self.header("MOTOR MONITOR", "live RPM, driving stays on", True)
         self.text(20, 90, "Live RPM on the laptop", WHITE, 19)
         self.text(20, 126, "See the Motor monitor window for individual readings.", CYAN)
-        self.footer("Hold the top-right corner on the brain or click Leave tool.", GRAY)
+        self.footer("Click BACK or Leave tool to return to the driver menu.", GRAY)
 
     def draw_temps(self, sections):
         self.header("MOTOR TEMPS", None, True)
@@ -523,7 +520,7 @@ class FakeRobot:
         elif self.screen == "PLANNER":
             if in_rect(BACK, x, y):
                 self.screen = "HOME"
-        elif self.screen in ("TEMPS", "TEST_RUN", "TEST_CONFIRM") and in_rect(BACK, x, y):
+        elif self.screen in ("MOTORS", "TEMPS", "TEST_RUN", "TEST_CONFIRM") and in_rect(BACK, x, y):
             self.screen, self.t_test = "HOME", None
         elif self.screen == "TEST_CONFIRM" and in_rect(START, x, y):
             self.screen, self.t_test = "TEST_RUN", time.time()

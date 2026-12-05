@@ -43,7 +43,6 @@ const int SUMMARY_Y0 = 47, SUMMARY_Y1 = 97;
 const int CENTER_COL_GAP = 8;
 const int CENTER_TITLE_Y = 103, CENTER_TILES_Y = 120;
 const size_t CENTER_MAX_TILES = 3;
-const int AUTON_CARD_H = 36;
 const int LEGEND_Y = 222;
 
 const int MODAL_X0 = 100, MODAL_Y0 = 38, MODAL_X1 = 380, MODAL_Y1 = 202;
@@ -51,24 +50,29 @@ const int DISMISS_X0 = MODAL_X0 + 16, DISMISS_Y0 = MODAL_Y1 - 42;
 const int DISMISS_X1 = MODAL_X1 - 16, DISMISS_Y1 = MODAL_Y1 - 14;
 const int MODAL_MAX_LINES = 3;
 
-// Auton picker: full screen, routines in a two-column grid under a title bar
-const int PICKER_X0 = 10, PICKER_X1 = 470, PICKER_Y0 = 48, PICKER_Y1 = 232;
-const int PICKER_GAP = 6;
-const int BACK_X0 = 386, BACK_X1 = 470, BACK_Y0 = 7, BACK_Y1 = 33;
+// AUTONS page, laid out like the driver menu's pages: header bar with BACK at the
+// top-right, routine cards, footer. Up to 3 routines get full-width cards.
+const int PICKER_X0 = 15, PICKER_X1 = 465, PICKER_Y0 = 58, PICKER_Y1 = 214;
+const int PICKER_GAP = 4, PICKER_ROW_H = 48, PICKER_TWO_LINE_H = 40;
+const int PICKER_FOOTER_Y = 218;
+const uint32_t PAGE_BG = 0x0A0A0F, PAGE_CARD = 0x161B22, PAGE_EDGE = 0x2D2D38, PAGE_FOOTER = 0x18181F;
+const uint32_t PAGE_CYAN = 0x00F0FF, PAGE_GREEN = 0x2ECC71, PAGE_RED = 0xFF4D4D, PAGE_GRAY = 0x777777;
 
 const int TOUCH_SLOP = 8;
 
 static Canvas frame;
 
 // Layout from the last render, for the touch hit tests
-static int autonCardY0 = -1; // -1 = no auton card on screen
-static int pickerCount = 0;  // routines in the picker, 0 = picker closed
+static bool autonButtonVisible = false;
+static int pickerCount = 0; // routines on the AUTONS page, 0 = page closed
 
 struct Rect {
     int x0, y0, x1, y1;
 };
 
 static constexpr Rect DRIVER_MENU_BUTTON{268, SUMMARY_Y0, CENTER_X1, SUMMARY_Y1};
+static constexpr Rect AUTON_BUTTON{CENTER_X0, SUMMARY_Y0, DRIVER_MENU_BUTTON.x0 - 8, SUMMARY_Y1};
+static constexpr Rect PICKER_BACK_BUTTON{396, 14, 469, 41};
 static bool driverMenuVisible = false;
 
 static uint32_t tempColor(const MotorReading &m) {
@@ -253,42 +257,89 @@ static int drawColumn(int x, int titleY, int tilesY, int w, size_t maxTiles, con
     return tilesY + (int)n * (TILE_H + TILE_GAP) - TILE_GAP;
 }
 
-static void drawAutonCard(int y0, const State &s) {
-    const int y1 = y0 + AUTON_CARD_H;
-    frame.card(CENTER_X0, y0, CENTER_X1, y1, 8, TILE, mixColor(TILE, INFO, 120));
-    frame.fillRoundRect(CENTER_X0 + 5, y0 + 8, CENTER_X0 + 9, y1 - 8, 2, INFO);
-    frame.text(FONT_SMALL, CENTER_X0 + 18, y0 + 10, "AUTON", TEXT_DIM);
-    frame.text(FONT_MEDIUM, CENTER_X0 + 66, y0 + 8, (*s.autonNames)[s.selectedAuton].c_str(), TEXT);
-    frame.text(FONT_SMALL, CENTER_X1 - 12, y0 + 10, "CHANGE >", INFO, Canvas::RIGHT);
+// The text, cut short with ".." if it is wider than maxW.
+static std::string fitText(const Font &font, const char *text, int maxW) {
+    std::string s = text;
+    if (frame.textWidth(font, s.c_str()) <= maxW) return s;
+    while (!s.empty() && frame.textWidth(font, (s + "..").c_str()) > maxW) s.pop_back();
+    return s + "..";
 }
 
-// Grid cell for routine i of n, two columns
+// Takes the thermal summary's place in driver control: opens the AUTONS page and
+// shows which routine is selected. Motor temperatures stay on the tiles around it.
+static void drawAutonButton(const State &s) {
+    const Rect &r = AUTON_BUTTON;
+    frame.card(r.x0, r.y0, r.x1, r.y1, 8, mixColor(TILE, BRAND_GOLD, 30), BRAND_GOLD);
+    frame.fillRoundRect(r.x0 + 5, r.y0 + 8, r.x0 + 9, r.y1 - 8, 2, BRAND_GOLD);
+    frame.text(FONT_MEDIUM, r.x0 + 18, r.y0 + 7, "AUTONS", TEXT);
+    frame.text(FONT_MEDIUM, r.x1 - 10, r.y0 + 7, ">", BRAND_GOLD, Canvas::RIGHT);
+    const char *name = (*s.autons)[s.selectedAuton].label;
+    frame.text(FONT_SMALL, r.x0 + 18, r.y0 + 29, fitText(FONT_SMALL, name, r.x1 - r.x0 - 24).c_str(), BRAND_GOLD);
+}
+
+// Card for routine i of n
 static Rect pickerCell(int i, int n) {
-    int rows = (n + 1) / 2;
-    int rowH = std::min(44, (PICKER_Y1 - PICKER_Y0 - PICKER_GAP * (rows - 1)) / rows);
-    int colW = (PICKER_X1 - PICKER_X0 - PICKER_GAP) / 2;
-    int x0 = PICKER_X0 + (i % 2) * (colW + PICKER_GAP), y0 = PICKER_Y0 + (i / 2) * (rowH + PICKER_GAP);
+    int cols = n <= 3 ? 1 : 2;
+    int rows = (n + cols - 1) / cols;
+    int rowH = std::min(PICKER_ROW_H, (PICKER_Y1 - PICKER_Y0 - PICKER_GAP * (rows - 1)) / rows);
+    int colW = (PICKER_X1 - PICKER_X0 - PICKER_GAP * (cols - 1)) / cols;
+    int x0 = PICKER_X0 + (i % cols) * (colW + PICKER_GAP), y0 = PICKER_Y0 + (i / cols) * (rowH + PICKER_GAP);
     return {x0, y0, x0 + colW, y0 + rowH};
 }
 
-static void drawAutonPicker(const State &s) {
-    gradientBackground(frame);
-    frame.fillRect(0, 0, Canvas::W, HEADER_H, HEADER);
-    frame.fillRect(0, HEADER_H, Canvas::W, HEADER_H + 1, DIVIDER);
-    frame.text(FONT_LARGE, 14, 7, "SELECT AUTONOMOUS", TEXT);
+static void drawPickerCard(const Rect &r, const AutonChoice &choice, bool selected) {
+    const uint32_t accent = selected ? PAGE_GREEN : PAGE_CYAN;
+    const uint32_t fill = selected ? mixColor(PAGE_CARD, PAGE_GREEN, 45) : PAGE_CARD;
+    frame.card(r.x0, r.y0, r.x1, r.y1, 8, fill, selected ? PAGE_GREEN : PAGE_EDGE);
+    frame.fillRoundRect(r.x0, r.y0, r.x0 + 5, r.y1, 3, accent);
 
-    frame.card(BACK_X0, BACK_Y0, BACK_X1, BACK_Y1, 13, TILE, TILE_EDGE);
-    frame.text(FONT_MEDIUM, (BACK_X0 + BACK_X1) / 2, BACK_Y0 + 3, "BACK", TEXT, Canvas::CENTER);
+    const bool twoLines = r.y1 - r.y0 >= PICKER_TWO_LINE_H;
+    const int textX = r.x0 + 14, rightX = r.x1 - 10;
+    const int labelMax = rightX - textX - 14; // leaves room for the radio dot
+    const Font &font = frame.textWidth(FONT_MEDIUM, choice.label) <= labelMax ? FONT_MEDIUM : FONT_SMALL;
+    const int labelY = twoLines ? r.y0 + 5 : (r.y0 + r.y1 - font.lineHeight) / 2;
+    frame.text(font, textX, labelY, fitText(font, choice.label, labelMax).c_str(), 0xFFFFFF);
 
-    const std::vector<std::string> &names = *s.autonNames;
-    for (int i = 0; i < (int)names.size(); i++) {
-        Rect r = pickerCell(i, (int)names.size());
-        bool sel = i == s.selectedAuton;
-        frame.card(r.x0, r.y0, r.x1, r.y1, 8, sel ? mixColor(TILE, INFO, 50) : TILE, sel ? INFO : TILE_EDGE);
-        int textY = (r.y0 + r.y1) / 2 - 10;
-        if (sel) frame.fillCircle(r.x0 + 16, (r.y0 + r.y1) / 2, 5, INFO);
-        frame.text(FONT_MEDIUM, r.x0 + 30, textY, names[i].c_str(), sel ? TEXT : TEXT_DIM);
+    // Radio dot: filled for the selected routine
+    const int dotX = rightX - 5, dotY = twoLines ? r.y0 + 14 : (r.y0 + r.y1) / 2;
+    frame.fillCircle(dotX, dotY, 6, selected ? PAGE_GREEN : PAGE_GRAY);
+    frame.fillCircle(dotX, dotY, 4, fill);
+    if (selected) frame.fillCircle(dotX, dotY, 2, PAGE_GREEN);
+
+    if (!twoLines) return;
+    const int noteY = r.y1 - 20;
+    int noteMax = rightX - textX;
+    if (selected) {
+        frame.text(FONT_SMALL, rightX, noteY, "SELECTED", PAGE_GREEN, Canvas::RIGHT);
+        noteMax -= frame.textWidth(FONT_SMALL, "SELECTED") + 8;
     }
+    frame.text(FONT_SMALL, textX, noteY, fitText(FONT_SMALL, choice.note, noteMax).c_str(), PAGE_GRAY);
+}
+
+static void drawAutonPicker(const State &s) {
+    frame.fillRect(0, 0, Canvas::W, Canvas::H, PAGE_BG);
+    frame.fillRoundRect(5, 5, 475, 50, 8, PAGE_CYAN);
+    frame.text(FONT_MEDIUM, 20, 9, "AUTONOMOUS", 0x000000);
+    frame.text(FONT_SMALL, 20, 31, "tap a routine to select it", 0x1A1A1A);
+    const Rect &back = PICKER_BACK_BUTTON;
+    frame.fillRoundRect(back.x0, back.y0, back.x1, back.y1, 6, PAGE_BG);
+    frame.text(FONT_SMALL, back.x0 + 12, back.y0 + 7, "< BACK", 0xCCCCCC);
+
+    const std::vector<AutonChoice> &autons = *s.autons;
+    const int n = (int)autons.size();
+    for (int i = 0; i < n; i++) drawPickerCard(pickerCell(i, n), autons[i], i == s.selectedAuton);
+
+    const char *status = "The selected routine runs when autonomous starts.";
+    uint32_t color = PAGE_GRAY;
+    if (s.autonSave == AUTON_SAVED) {
+        status = "Saved to SD card. Runs when autonomous starts.";
+        color = PAGE_GREEN;
+    } else if (s.autonSave == AUTON_NOT_SAVED) {
+        status = "NOT SAVED (check SD card). Lost on restart.";
+        color = PAGE_RED;
+    }
+    frame.fillRect(0, PICKER_FOOTER_Y, Canvas::W, Canvas::H, PAGE_FOOTER);
+    frame.text(FONT_SMALL, 10, PICKER_FOOTER_Y + 5, status, color);
 }
 
 static void drawStressModal(const std::vector<std::string> &stressed) {
@@ -334,45 +385,39 @@ void showSplash(const char *status, const char *hint) {
 }
 
 void render(const State &s) {
-    bool hasAutons = s.autonNames && !s.autonNames->empty();
-    autonCardY0 = -1;
+    bool hasAutons = s.autons && !s.autons->empty();
+    const bool pickerOpen = hasAutons && s.autonPickerOpen;
     pickerCount = 0;
-    driverMenuVisible = s.showDriverMenu && !s.stressModalOpen && !(hasAutons && s.autonPickerOpen);
+    driverMenuVisible = s.showDriverMenu && !s.stressModalOpen && !pickerOpen;
+    autonButtonVisible = hasAutons && driverMenuVisible; // both are driver control only
 
-    if (hasAutons && s.autonPickerOpen) {
+    if (pickerOpen) {
         drawAutonPicker(s);
-        pickerCount = (int)s.autonNames->size();
+        pickerCount = (int)s.autons->size();
     } else {
         frame.copyFrom(background().pixels());
 
         drawBattery(s.battery);
         drawFieldMode(s.fieldMode);
         drawVexnetSwitch(s.vexnet);
-        drawSummary(s);
+        if (s.showDriverMenu && hasAutons) drawAutonButton(s);
+        else drawSummary(s);
         if (s.showDriverMenu) drawDriverMenuButton();
 
         drawColumn(COL_LEFT_DRIVE, SIDE_TITLE_Y, SIDE_TILES_Y, SIDE_W, SIDE_MAX_TILES, s.leftDrive);
         drawColumn(COL_RIGHT_DRIVE, SIDE_TITLE_Y, SIDE_TILES_Y, SIDE_W, SIDE_MAX_TILES, s.rightDrive);
 
         // Middle: two columns side by side, or one spanning the middle if the other is empty
-        int centerBottom = CENTER_TITLE_Y;
         if (!s.centerLeft.motors.empty() && !s.centerRight.motors.empty()) {
             const int w = (CENTER_X1 - CENTER_X0 - CENTER_COL_GAP) / 2;
-            centerBottom = std::max(drawColumn(CENTER_X0, CENTER_TITLE_Y, CENTER_TILES_Y, w, CENTER_MAX_TILES, s.centerLeft),
-                                    drawColumn(CENTER_X1 - w, CENTER_TITLE_Y, CENTER_TILES_Y, w, CENTER_MAX_TILES, s.centerRight));
+            drawColumn(CENTER_X0, CENTER_TITLE_Y, CENTER_TILES_Y, w, CENTER_MAX_TILES, s.centerLeft);
+            drawColumn(CENTER_X1 - w, CENTER_TITLE_Y, CENTER_TILES_Y, w, CENTER_MAX_TILES, s.centerRight);
         } else {
             const Column &only = s.centerLeft.motors.empty() ? s.centerRight : s.centerLeft;
-            centerBottom = drawColumn(CENTER_X0, CENTER_TITLE_Y, CENTER_TILES_Y, CENTER_X1 - CENTER_X0, CENTER_MAX_TILES, only);
+            drawColumn(CENTER_X0, CENTER_TITLE_Y, CENTER_TILES_Y, CENTER_X1 - CENTER_X0, CENTER_MAX_TILES, only);
         }
 
-        // The auton card goes under the middle tiles; the legend gives way if there's no room for both
-        bool legend = true;
-        if (hasAutons) {
-            autonCardY0 = std::min(centerBottom + 8, Canvas::H - 4 - AUTON_CARD_H);
-            drawAutonCard(autonCardY0, s);
-            legend = autonCardY0 + AUTON_CARD_H + 2 <= LEGEND_Y;
-        }
-        if (legend) drawLegend();
+        drawLegend();
     }
 
     if (s.stressModalOpen) drawStressModal(s.stressedMotors); // last, so it sits on top
@@ -390,13 +435,11 @@ bool hitDriverMenu(int x, int y) {
 
 bool hitStressDismiss(int x, int y) { return inRect(x, y, {DISMISS_X0, DISMISS_Y0, DISMISS_X1, DISMISS_Y1}, TOUCH_SLOP); }
 
-bool hitAutonCard(int x, int y) {
-    return autonCardY0 >= 0 && inRect(x, y, {CENTER_X0, autonCardY0, CENTER_X1, autonCardY0 + AUTON_CARD_H}, 4);
-}
+bool hitAutonButton(int x, int y) { return autonButtonVisible && inRect(x, y, AUTON_BUTTON, 3); }
 
 int hitAutonPicker(int x, int y) {
     if (pickerCount == 0) return -1;
-    if (inRect(x, y, {BACK_X0, BACK_Y0, BACK_X1, BACK_Y1}, TOUCH_SLOP)) return PICKER_BACK;
+    if (inRect(x, y, PICKER_BACK_BUTTON, TOUCH_SLOP)) return PICKER_BACK;
     for (int i = 0; i < pickerCount; i++)
         if (inRect(x, y, pickerCell(i, pickerCount), PICKER_GAP / 2)) return i;
     return -1;

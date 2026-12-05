@@ -52,7 +52,7 @@
 // Edit it three ways:
 //   * Hold DPAD-LEFT when driver control starts to open the driver menu, then
 //     tap LIFT TUNER -> the on-robot LIFT TUNER (brain screen + controller, see
-//     liftTunerControl()). Hold the top-right corner of the screen to go back.
+//     liftTunerControl()). Tap BACK in the top-right corner to return to the menu.
 //   * python tools/lift_tuner.py with the brain plugged in over USB -> the
 //     laptop UI (same numbers, much easier to edit).
 //   * Edit the defaults between the LIFT-TUNING markers in src/lift_tuning.cpp
@@ -226,7 +226,7 @@ void drop_Level5(bool async = false);  // level Level5, drop position
 void drop_Level6(bool async = false);  // level Level6, drop position
 void drop_Level7(bool async = false);  // level Level7, drop position
 // LIFT-COMBO-DECLS-END
-// -- On-robot tuner (returns when the driver holds the screen's top-right corner) --
+// -- On-robot lift tuner (tap BACK to return to the driver menu) --
 void liftTunerControl();
 // Feeds one "LT ..." line from the laptop tool to the tuner. Called by the driver menu's link reader.
 void liftTuningHandleLine(const char *line);

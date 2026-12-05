@@ -17,13 +17,8 @@ void readOdomHealth(char (&health)[4]) {
 }
 
 namespace {
-struct MotorSample {
-    int port, rpm;
-    char state;
-};
-
 MotorSample readMotor(const pros::AbstractMotor &group, int i, uint32_t now, uint32_t (&slowSince)[22]) {
-    MotorSample sample{std::abs(group.get_port(i)), 0, 'X'};
+    MotorSample sample{std::abs(group.get_port(i)), 0, 'X', 0};
     if (sample.port < 1 || sample.port > 21) return sample;
     double rpm = group.get_actual_velocity(i);
     int mv = group.get_voltage(i);
@@ -35,6 +30,7 @@ MotorSample readMotor(const pros::AbstractMotor &group, int i, uint32_t now, uin
     }
     sample.rpm = std::lround(rpm);
     int rated = gear == pros::MotorGears::blue ? 600 : gear == pros::MotorGears::red ? 100 : 200;
+    sample.ratedRpm = rated;
     double expected = rated * std::abs(mv) / 12000.0;
     if (std::abs(mv) < 1800) sample.state = std::abs(rpm) < 5 ? 'I' : 'C';
     else if (std::abs(rpm) >= expected * 0.55) sample.state = 'G';
@@ -72,6 +68,16 @@ std::string motorGroups(uint32_t now, uint32_t (&slowSince)[22], bool health) {
     return line;
 }
 } // namespace
+
+std::vector<std::vector<MotorSample>> sampleMotors(uint32_t now, uint32_t (&slowSince)[22]) {
+    const pros::AbstractMotor *groups[] = {&left_motor_group, &right_motor_group, &lift, &intake2, &claw_arm};
+    std::vector<std::vector<MotorSample>> out;
+    for (const auto *group : groups) {
+        out.emplace_back();
+        for (int i = 0; i < group->size(); ++i) out.back().push_back(readMotor(*group, i, now, slowSince));
+    }
+    return out;
+}
 
 std::string motorSnapshot(uint32_t now, uint32_t (&slowSince)[22]) {
     return "RUI|MOTORS|" + motorGroups(now, slowSince, false);

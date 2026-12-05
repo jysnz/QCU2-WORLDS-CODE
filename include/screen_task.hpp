@@ -6,7 +6,7 @@
 #include <vector>
 
 // Runs the thermal dashboard on the brain screen: reads the motors, handles touch
-// (VEXNET switch, stress alert, auton picker) and redraws only when something changed.
+// (VEXNET switch, stress alert, AUTONS page) and redraws only when something changed.
 namespace dashboard {
 
 // Tiles for a motor group, one per motor: labeled by port ("P3"), named "<prefix> P3".
@@ -23,11 +23,12 @@ struct ScreenConfig {
     std::function<bool()> driverMenuAvailable = [] { return false; };
     std::function<void()> onDriverMenuTap = [] {};
 
-    // Optional autonomous selector. selectedAuton is updated when a routine is
-    // tapped, then onAutonSelected runs (e.g. to save the choice to the SD card).
-    const std::vector<std::string> *autonNames = nullptr;
-    int *selectedAuton = nullptr;
-    std::function<void()> onAutonSelected = [] {};
+    // Optional autonomous selector, shown while the driver menu is available (driver
+    // control). selectAuton runs when a routine is tapped and returns whether the
+    // choice was saved.
+    const std::vector<AutonChoice> *autons = nullptr;
+    std::function<int()> selectedAuton = [] { return 0; };
+    std::function<bool(int)> selectAuton = [](int) { return false; };
 };
 
 void startScreenTask(ScreenConfig config);

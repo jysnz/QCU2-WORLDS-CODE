@@ -115,8 +115,8 @@
       "theta": 0.24,
       "timeout": 1250,
       "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0
     },
     {
@@ -128,8 +128,8 @@
       "y": -55.1,
       "timeout": 1850,
       "forwards": false,
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
       "decelSpeed": 40,
@@ -145,8 +145,8 @@
       "timeout": 2000,
       "forwards": false,
       "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0
     },
     {
@@ -158,8 +158,8 @@
       "y": -61.8,
       "theta": 269.1,
       "forwards": true,
-      "maxSpeed": 60,
-      "minSpeed": 30,
+      "maxSpeed": 60.0,
+      "minSpeed": 30.0,
       "stallMs": 150,
       "stallRpm": 10.0,
       "timeout": 2000
@@ -182,8 +182,8 @@
       "y": -60.4,
       "timeout": 1450,
       "forwards": false,
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
       "decelSpeed": 40,
@@ -197,8 +197,8 @@
       "theta": 0.0,
       "timeout": 1900,
       "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0
     },
     {
@@ -208,7 +208,7 @@
       "kind": "driveStraight",
       "distance": 36.0,
       "forwards": true,
-      "maxSpeed": 80,
+      "maxSpeed": 80.0,
       "timeout": 1500
     },
     {
@@ -227,8 +227,8 @@
       "theta": 0.24,
       "timeout": 1250,
       "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0
     },
     {
@@ -240,8 +240,8 @@
       "y": -55.1,
       "timeout": 1850,
       "forwards": false,
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
       "decelSpeed": 40,
@@ -257,8 +257,8 @@
       "timeout": 2000,
       "forwards": false,
       "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0
     },
     {
@@ -270,8 +270,8 @@
       "y": -61.8,
       "theta": 269.1,
       "forwards": true,
-      "maxSpeed": 60,
-      "minSpeed": 30,
+      "maxSpeed": 60.0,
+      "minSpeed": 30.0,
       "stallMs": 150,
       "stallRpm": 10.0,
       "timeout": 2000
@@ -294,8 +294,8 @@
       "y": -60.4,
       "timeout": 1450,
       "forwards": false,
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
       "decelSpeed": 40,
@@ -309,18 +309,22 @@
       "theta": 0.0,
       "timeout": 1900,
       "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0
     },
     {
       "kind": "waitUntilDone"
     },
     {
+      "kind": "wait",
+      "ms": 500
+    },
+    {
       "kind": "driveStraight",
       "distance": 36.0,
       "forwards": true,
-      "maxSpeed": 80,
+      "maxSpeed": 80.0,
       "timeout": 1500
     },
     {

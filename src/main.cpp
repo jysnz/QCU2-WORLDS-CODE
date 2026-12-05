@@ -1,5 +1,6 @@
 #include "main.h"
 #include "autonomous.hpp"
+#include "auton_select.hpp"
 #include "driver_menu.hpp"
 #include "distance_diag.hpp"
 #include "fieldctl/fieldctl.hpp"
@@ -141,6 +142,10 @@ void initialize() {
         return available;
     };
     screen.onDriverMenuTap = [] { driverMenuRequested = true; };
+    autonSelect::load(); // the routine saved on the SD card
+    screen.autons = &autonSelect::choices();
+    screen.selectedAuton = autonSelect::selected;
+    screen.selectAuton = autonSelect::select;
     dashboard::startScreenTask(screen);
 }
 

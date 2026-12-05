@@ -1124,6 +1124,7 @@ void recStop(uint32_t nowMs) {
 const uint32_t C_HEADER = 0x111620, C_DIVIDER = 0x222A36, C_TILE = 0x161C26, C_EDGE = 0x262F3C, C_TRACK = 0x2A323E;
 const uint32_t C_TEXT = 0xE6EDF3, C_DIM = 0x8B949E, C_OK = 0x3FB950, C_WARM = 0xF0A830, C_HOT = 0xF85149, C_INFO = 0x58A6FF;
 const uint32_t C_GOLD = 0xF2C230;
+constexpr int kBackX0 = 396, kBackY0 = 4, kBackX1 = 470, kBackY1 = 36;
 
 Canvas frame;
 
@@ -1134,9 +1135,11 @@ void drawScreen(const LiftTuning &t, double live, int sel, bool goalActive, bool
     frame.text(FONT_LARGE, 14, 7, "LIFT TUNER", C_TEXT);
     char buf[40];
     snprintf(buf, sizeof(buf), "%.1f\xC2\xB0", live);
-    frame.text(FONT_LARGE, 466, 7, buf, goalActive ? C_WARM : C_OK, Canvas::RIGHT);
-    if (recording) frame.text(FONT_SMALL, 300, 14, "RECORDING", C_HOT, Canvas::RIGHT);
-    else if (comboRunning) frame.text(FONT_SMALL, 300, 14, "COMBO...", C_WARM, Canvas::RIGHT);
+    frame.text(FONT_LARGE, kBackX0 - 12, 7, buf, goalActive ? C_WARM : C_OK, Canvas::RIGHT);
+    if (recording) frame.text(FONT_SMALL, 150, 14, "RECORDING", C_HOT);
+    else if (comboRunning) frame.text(FONT_SMALL, 150, 14, "COMBO...", C_WARM);
+    frame.card(kBackX0, kBackY0, kBackX1, kBackY1, 6, C_TILE, C_EDGE);
+    frame.text(FONT_SMALL, (kBackX0 + kBackX1) / 2, 13, "< BACK", C_TEXT, Canvas::CENTER);
 
     // Gauge: where the lift is, with the start (gold), levels (blue) and limit (red) marked.
     double hi = std::max({t.forwardLimit, live, t.startPosition, 10.0});
@@ -1227,8 +1230,17 @@ static void runTuner(int page) {
     liftTuningBeginDriver(); // fresh executor state
     setStatus("Tuner ready");
 
+    bool wasTouched = true; // ignore the touch that opened the tuner
     while (true) {
-        if (driverMenuLeaveRequested()) { // top-right corner of the screen held: back to the driver menu
+        bool backTapped = false;
+        if (page == 0) {
+            const auto touch = pros::screen::touch_status();
+            const bool down = touch.touch_status != pros::E_TOUCH_RELEASED;
+            backTapped = down && !wasTouched && touch.x >= kBackX0 && touch.x < kBackX1 &&
+                         touch.y >= kBackY0 && touch.y < kBackY1;
+            wasTouched = down;
+        }
+        if (driverMenuLeaveRequested() || backTapped) {
             recStop(pros::millis());
             lift.move_velocity(0);
             mtx.take();

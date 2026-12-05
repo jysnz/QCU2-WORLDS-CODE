@@ -9,16 +9,15 @@
 // DPAD-LEFT at startup or setting START_IN_DRIVER_MENU also opens it.
 //
 //   [ DRIVE ] [ PID TUNING ] [ PATH PLANNER ]
-//   [ TEST MOTORS ] [ LIFT TUNER ] [ INTAKE TUNER ]
-//   [ MOTOR TEMPS ] [ DISTANCE ]
+//   [ TEST MOTORS ] [ LIFT TUNER ] [ MOTOR MONITOR ]
+//   [ MOTOR TEMPS ] [ DISTANCE ]   [ ODOM SETUP ]
 //
 //   DRIVE         closes the menu; driver control carries on normally.
 //   PID TUNING    the on-robot LemLib PID tuner (see pid_tuner.hpp).
 //   PATH PLANNER  the on-brain movement editor from the debi branch (see path_planner.hpp).
 //   LIFT TUNER    the on-robot lift tuner; also what tools/lift_tuner.py talks to.
-//   INTAKE TUNER  its own screen for the intake buttons: pick which combo plays when
-//                 L1 / L2 is pressed or released. Also talks to tools/lift_tuner.py
-//                 (its Intake tab).
+//   MOTOR MONITOR live RPM and state of every motor while driving carries on. BACK (or
+//                 holding the top-right corner) returns to this menu.
 //   TEST MOTORS   spins each drivetrain motor for 2 s, one at a time, and reports which
 //                 ones answered and how fast. Put the robot on blocks first.
 //   MOTOR TEMPS   live temperature of every motor.

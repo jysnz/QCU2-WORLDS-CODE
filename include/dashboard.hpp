@@ -27,6 +27,15 @@ struct Column {
 // held disabled by the field (autonomous / disabled).
 enum FieldMode { PRACTICE, WAITING, DRIVER, DISABLED };
 
+// One routine on the AUTONS page.
+struct AutonChoice {
+    const char *label;
+    const char *note; // second line on its card
+};
+
+// What happened to the last pick, shown at the bottom of the AUTONS page.
+enum AutonSave { AUTON_UNCHANGED, AUTON_SAVED, AUTON_NOT_SAVED };
+
 struct State {
     // Top-down view of the robot. The drive columns sit on the far left / right
     // (up to 5 tiles each); the two middle columns hold up to 3 tiles each, and if
@@ -42,11 +51,12 @@ struct State {
     bool stressModalOpen = false;
     std::vector<std::string> stressedMotors; // "L P3  OVER TEMP" etc., shown in the modal
 
-    // Optional autonomous selector: a card in the middle that opens a full-screen
-    // picker. Hidden when autonNames is null.
-    const std::vector<std::string> *autonNames = nullptr;
+    // Optional autonomous selector: in driver control an AUTONS button takes the place
+    // of the thermal summary and opens a full-screen page. Hidden when autons is null.
+    const std::vector<AutonChoice> *autons = nullptr;
     int selectedAuton = 0;
     bool autonPickerOpen = false;
+    AutonSave autonSave = AUTON_UNCHANGED;
 };
 
 // Full-screen logo shown while the robot boots and calibrates.
@@ -61,9 +71,9 @@ void render(const State &state);
 bool hitVexnetSwitch(int x, int y);
 bool hitDriverMenu(int x, int y);
 bool hitStressDismiss(int x, int y);
-bool hitAutonCard(int x, int y);
+bool hitAutonButton(int x, int y);
 constexpr int PICKER_BACK = -2;
-// Auton picker: the tapped routine's index, PICKER_BACK for the back button, or -1.
+// AUTONS page: the tapped routine's index, PICKER_BACK for the back button, or -1.
 int hitAutonPicker(int x, int y);
 
 } // namespace dashboard

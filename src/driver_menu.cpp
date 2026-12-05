@@ -190,16 +190,24 @@ static const uint32_t kLinkHeartbeatMs = 1000;
 
 // Sample on the link task so rendering and device reads never delay the sticks.
 static std::atomic<bool> motorMonitor{false};
+static std::atomic<bool> motorMonitorBack{false};  // BACK tapped on the brain's monitor page
+static std::atomic<bool> motorMonitorFresh{false}; // the page was just opened
+// Held while the monitor page is drawn, so nothing is drawn after closeMotorMonitor() returns.
+static pros::Mutex monitorMtx;
 
 void closeMotorMonitor() {
+    monitorMtx.take();
     if (motorMonitor.exchange(false)) {
         publish("RUI|DRIVE|");
         driverMenuActive = false;
     }
+    monitorMtx.give();
 }
 
 bool motorMonitorLeaveRequested() {
-    return motorMonitor && driverMenuLeaveRequested();
+    if (!motorMonitor) return false;
+    const bool back = motorMonitorBack.exchange(false);
+    return driverMenuLeaveRequested() || back;
 }
 
 
@@ -315,23 +323,21 @@ struct Item {
     const char *label;
     const char *sub;
 };
-enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_TEST, ITEM_LIFT, ITEM_INTAKE, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_MONITOR, ITEM_COUNT };
+enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_TEST, ITEM_LIFT, ITEM_MONITOR, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_COUNT };
 const Item kItems[ITEM_COUNT] = {
     {"DRIVE", "joystick driving"},
     {"PID TUNING", "angular + lateral"},
     {"PATH PLANNER", "drive to a point"},
     {"TEST MOTORS", "drivetrain, 2 s each"},
     {"LIFT TUNER", "levels, combos, angles"},
-    {"INTAKE TUNER", "combos on L1 / L2"},
+    {"MOTOR MONITOR", "live RPM"},
     {"MOTOR TEMPS", "every motor, live"},
     {"DISTANCE", "sensor check + calibrate"},
     {"ODOM SETUP", "pose, trackers, calibrate"},
-    {"MOTOR MONITOR", "live RPM"},
 };
 const int kGridX0 = 15, kGridX1 = 465, kGridY0 = 58, kRowH = 48, kGap = 4, kCols = 3;
 
 Rect itemRect(int i) {
-    if (i == ITEM_MONITOR) return {306, 12, 463, 42};
     int colW = (kGridX1 - kGridX0 - (kCols - 1) * kGap) / kCols;
     int x0 = kGridX0 + (i % kCols) * (colW + kGap);
     int y0 = kGridY0 + (i / kCols) * (kRowH + kGap);
@@ -344,10 +350,10 @@ void drawHome() {
         Rect r = itemRect(i);
         frame.card(r.x0, r.y0, r.x1, r.y1, 8, CARD, AXIS);
         frame.fillRoundRect(r.x0, r.y0, r.x0 + 5, r.y1, 3, CYAN);
-        const Font &f = frame.textWidth(FONT_MEDIUM, kItems[i].label) <= r.x1 - r.x0 - 32 ? FONT_MEDIUM : FONT_SMALL;
+        const Font &f = frame.textWidth(FONT_MEDIUM, kItems[i].label) <= r.x1 - r.x0 - 27 ? FONT_MEDIUM : FONT_SMALL;
         frame.text(f, r.x0 + 14, r.y0 + 5, kItems[i].label, WHITE);
-        if (i != ITEM_MONITOR) frame.text(FONT_SMALL, r.x0 + 14, r.y1 - 20, kItems[i].sub, GRAY);
-        frame.text(FONT_SMALL, r.x1 - 16, r.y0 + 6, ">", CYAN);
+        frame.text(FONT_SMALL, r.x0 + 14, r.y1 - 20, kItems[i].sub, GRAY);
+        frame.text(FONT_SMALL, r.x1 - 12, r.y0 + 6, ">", CYAN);
     }
     footer("To leave a tool, hold the top-right corner of this screen for 1 second.", GRAY);
     frame.present();
@@ -422,6 +428,122 @@ void drawTemps() {
     snprintf(msg, sizeof(msg), "hottest %.1f\xC2\xB0""C%s", hottest, anyMissing ? "   (a motor is not answering)" : "");
     footer(msg, hottest >= dashboard::HOT_C ? RED : (hottest >= dashboard::WARM_C ? ORANGE : CYAN));
     frame.present();
+}
+
+// -- MOTOR MONITOR --
+// Live RPM while the driver keeps driving. The page is drawn by its own low-priority task, so
+// drawing and reading the motors never delay the sticks.
+std::uint32_t monitorColor(char state) {
+    switch (state) {
+    case 'G': return GREEN;
+    case 'A': return CYAN;
+    case 'S': return ORANGE;
+    case 'R':
+    case 'X': return RED;
+    default: return GRAY; // idle, coasting
+    }
+}
+
+const char *monitorWord(char state) {
+    switch (state) {
+    case 'G': return "running";
+    case 'A': return "starting";
+    case 'S': return "slow";
+    case 'R': return "STALLED";
+    case 'C': return "coast";
+    case 'X': return "no motor";
+    default: return "idle";
+    }
+}
+
+void drawMonitor(std::uint32_t (&slowSince)[22]) {
+    const std::vector<std::vector<MotorSample>> groups = sampleMotors(pros::millis(), slowSince);
+    struct Row {
+        const char *title;
+        std::uint32_t color;
+        std::vector<std::pair<const char *, MotorSample>> motors;
+    };
+    Row rows[3] = {{"LEFT DRIVETRAIN", CYAN, {}}, {"RIGHT DRIVETRAIN", ORANGE, {}}, {"LIFT, INTAKE, CLAW ARM", CYAN, {}}};
+    const char *const prefix[5] = {"L", "R", "Lift", "Intake", "Arm"};
+    for (std::size_t g = 0; g < groups.size() && g < 5; g++)
+        for (const MotorSample &m : groups[g]) rows[std::min<std::size_t>(g, 2)].motors.push_back({prefix[g], m});
+
+    header("MOTOR MONITOR", "live RPM, driving stays on", true);
+    const int left = 15, right = 465, gap = 6, perRow = 5, tileH = 38, pitch = 53;
+    const int tileW = (right - left - (perRow - 1) * gap) / perRow;
+    int stalled = 0, missing = 0;
+    for (int s = 0; s < 3; s++) {
+        int labelY = 55 + s * pitch;
+        frame.text(FONT_SMALL, left, labelY, rows[s].title, rows[s].color);
+        for (std::size_t i = 0; i < rows[s].motors.size() && i < (std::size_t)perRow; i++) {
+            const MotorSample &m = rows[s].motors[i].second;
+            int x = left + (int)i * (tileW + gap), y = labelY + 15;
+            std::uint32_t col = monitorColor(m.state);
+            frame.card(x, y, x + tileW, y + tileH, 5, CARD, m.state == 'R' || m.state == 'X' ? RED : AXIS);
+            char buf[24];
+            snprintf(buf, sizeof(buf), "%s P%d", rows[s].motors[i].first, m.port);
+            frame.text(FONT_SMALL, x + 7, y + 2, buf, GRAY);
+            frame.fillCircle(x + tileW - 9, y + 9, 4, col);
+            if (m.state == 'X') snprintf(buf, sizeof(buf), "--");
+            else snprintf(buf, sizeof(buf), "%d", m.rpm);
+            frame.text(FONT_MEDIUM, x + 7, y + 14, buf, m.state == 'X' ? RED : WHITE);
+            frame.text(FONT_SMALL, x + tileW - 6, y + 16, monitorWord(m.state), col, Canvas::RIGHT);
+            // speed as a share of the cartridge's top speed
+            double frac = m.ratedRpm ? std::clamp(std::abs(m.rpm) / (double)m.ratedRpm, 0.0, 1.0) : 0.0;
+            int barX = x + 7, barY = y + tileH - 5, barW = tileW - 14;
+            frame.fillRoundRect(barX, barY, barX + barW, barY + 3, 1, AXIS);
+            if ((int)(barW * frac) >= 3) frame.fillRoundRect(barX, barY, barX + (int)(barW * frac), barY + 3, 1, col);
+            stalled += m.state == 'R';
+            missing += m.state == 'X';
+        }
+    }
+    char msg[64];
+    if (stalled || missing) snprintf(msg, sizeof(msg), "%d stalled, %d not answering.", stalled, missing);
+    else snprintf(msg, sizeof(msg), "All motors answering.  BACK returns to the menu.");
+    footer(msg, stalled || missing ? RED : CYAN);
+    frame.present();
+}
+
+void monitorTask(void *) {
+    std::uint32_t slowSince[22] = {};
+    std::uint32_t drawnMs = 0;
+    bool wasTouched = true;
+    while (true) {
+        monitorMtx.take();
+        if (motorMonitor) {
+            if (motorMonitorFresh.exchange(false)) {
+                std::fill_n(slowSince, 22, 0);
+                drawnMs = 0;
+                wasTouched = true; // the tap that opened the page is not a tap on BACK
+            }
+            pros::screen_touch_status_s_t t = pros::screen::touch_status();
+            bool down = t.touch_status != pros::E_TOUCH_RELEASED;
+            if (down && !wasTouched && inRect(kBack, t.x, t.y)) motorMonitorBack = true;
+            wasTouched = down;
+            int rx, ry;
+            if (takeLinkTouch(rx, ry) && inRect(kBack, rx, ry)) motorMonitorBack = true; // BACK clicked on the laptop
+            if (!drawnMs || pros::millis() - drawnMs >= 200) {
+                drawnMs = pros::millis();
+                drawMonitor(slowSince);
+            }
+        }
+        monitorMtx.give();
+        pros::delay(30);
+    }
+}
+
+// Hands the screen to the monitor page and leaves driverMenuActive set, so the dashboard stays away.
+void openMotorMonitor() {
+    static pros::Task task(monitorTask, nullptr, TASK_PRIORITY_DEFAULT - 1, TASK_STACK_DEPTH_DEFAULT, "motor monitor");
+    monitorMtx.take();
+    int x, y;
+    takeLinkTouch(x, y); // drop a click left over from the menu
+    remoteLeave = false;
+    motorMonitorBack = false;
+    motorMonitorFresh = true;
+    motorMonitor = true;
+    publish("RUI|MOTORS|");
+    monitorMtx.give();
 }
 
 // -- TEST MOTORS --
@@ -609,14 +731,7 @@ void driverMenuControl() {
                     redraw = true;
                     switch (i) {
                     case ITEM_MONITOR:
-                        header("MOTOR MONITOR", "Controller active", false);
-                        frame.text(FONT_MEDIUM, 20, 90, "Live RPM on the laptop", WHITE);
-                        frame.text(FONT_SMALL, 20, 126, "Open Remote Touch to view individual motors.", CYAN);
-                        footer("Hold the top-right corner to return to the driver menu.", GRAY);
-                        frame.present();
-                        remoteLeave = false;
-                        motorMonitor = true;
-                        publish("RUI|MOTORS|");
+                        openMotorMonitor(); // returns to driving; the page runs alongside
                         return;
                     case ITEM_DRIVE:
                         publish("RUI|DRIVE|");
@@ -625,7 +740,6 @@ void driverMenuControl() {
                     case ITEM_PID: runTool("PID", pidTunerControl); break;
                     case ITEM_PLANNER: runTool("PLANNER", laptopPlanScreen); break; // the map planner; the old editor is a button on it
                     case ITEM_LIFT: runTool("LIFT", liftTunerControl); break;
-                    case ITEM_INTAKE: runTool("INTAKE", intakeTunerControl); break;
                     case ITEM_DISTANCE: runTool("DISTANCE", distanceDiagControl); break;
                     case ITEM_ODOM: runTool("ODOM", odomSetupControl); break;
                     case ITEM_TEST: screen = Screen::TEST_CONFIRM; break;

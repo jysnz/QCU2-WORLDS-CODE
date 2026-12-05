@@ -71,6 +71,7 @@ void startScreenTask(ScreenConfig config) {
         std::map<std::string, uint32_t> overCurrentSinceMs; // by motor name
 
         bool autonPickerOpen = false;
+        AutonSave autonSave = AUTON_UNCHANGED; // result of the last pick on the open page
 
         // ── Dirty-state tracking: only build and send a frame when something visible changed ──
         bool forceRedraw = true;
@@ -81,6 +82,7 @@ void startScreenTask(ScreenConfig config) {
         bool lastStressModalOpen = false;
         bool lastPickerOpen = false;
         int lastAuton = -1;
+        int lastAutonSave = AUTON_UNCHANGED;
         std::string lastStressKey;
         std::vector<int> lastTemps; // rounded to nearest 0.5C so tiny sensor jitter doesn't trigger redraws
         uint32_t lastTelemetryRedraw = 0;
@@ -91,13 +93,15 @@ void startScreenTask(ScreenConfig config) {
                 pros::delay(100);
                 forceRedraw = true;         // repaint fully once we get control back
                 overCurrentSinceMs.clear(); // not sampling now, so restart the timers when we resume
+                autonPickerOpen = false;    // come back to the dashboard
                 continue;
             }
 
             pros::screen_touch_status_s_t touch = pros::screen::touch_status();
             uint32_t nowMs = pros::millis();
-            bool hasAutons = cfg.autonNames && cfg.selectedAuton && !cfg.autonNames->empty();
+            bool hasAutons = cfg.autons && !cfg.autons->empty();
             bool driverMenuAvailable = cfg.driverMenuAvailable();
+            if (!driverMenuAvailable) autonPickerOpen = false; // driver control ended
 
             // ── Input Detection ──
             static bool wasTouched = false;
@@ -111,19 +115,22 @@ void startScreenTask(ScreenConfig config) {
                     }
                 } else if (autonPickerOpen) {
                     int hit = hitAutonPicker(touch.x, touch.y);
+                    // Picking stays on the page so the saved confirmation can be read; BACK leaves.
                     if (hit >= 0) {
-                        *cfg.selectedAuton = hit;
-                        cfg.onAutonSelected();
+                        autonSave = cfg.selectAuton(hit) ? AUTON_SAVED : AUTON_NOT_SAVED;
+                        forceRedraw = true; // the result can change without the selection changing
+                    } else if (hit == PICKER_BACK) {
+                        autonPickerOpen = false;
                     }
-                    if (hit != -1) autonPickerOpen = false;
                 } else if (!forceRedraw && driverMenuAvailable && hitDriverMenu(touch.x, touch.y)) {
                     cfg.onDriverMenuTap();
                 } else if (hitVexnetSwitch(touch.x, touch.y)) {
                     // VEXNET switch: on = robot waits disabled for the VEXNET gamemaster,
                     // off = normal driving (practice).
                     fieldctl::setVexnet(!fieldctl::vexnet());
-                } else if (hasAutons && hitAutonCard(touch.x, touch.y)) {
+                } else if (!forceRedraw && hasAutons && driverMenuAvailable && hitAutonButton(touch.x, touch.y)) {
                     autonPickerOpen = true;
+                    autonSave = AUTON_UNCHANGED;
                 }
                 wasTouched = true;
             } else if (touch.touch_status == pros::E_TOUCH_RELEASED) {
@@ -141,9 +148,10 @@ void startScreenTask(ScreenConfig config) {
                               : fieldctl::driverAllowed() ? DRIVER
                                                           : DISABLED;
             if (hasAutons) {
-                state.autonNames = cfg.autonNames;
-                state.selectedAuton = std::max(0, std::min(*cfg.selectedAuton, (int)cfg.autonNames->size() - 1));
+                state.autons = cfg.autons;
+                state.selectedAuton = std::max(0, std::min(cfg.selectedAuton(), (int)cfg.autons->size() - 1));
                 state.autonPickerOpen = autonPickerOpen;
+                state.autonSave = autonSave;
             }
             const Column *columns[] = {&state.leftDrive, &state.rightDrive, &state.centerLeft, &state.centerRight};
 
@@ -188,13 +196,14 @@ void startScreenTask(ScreenConfig config) {
             for (const Column *col : columns)
                 for (const MotorReading &m : col->motors) tempsNow.push_back(m.connected ? (int)(m.temp * 2) : -1); // 0.5C resolution
 
-            // Touch-driven changes (VEXNET switch, alert, auton picker) and field mode
+            // Touch-driven changes (VEXNET switch, alert, AUTONS page) and field mode
             // changes redraw instantly. Live telemetry (motor temps, battery) is
             // throttled to a few times a second -- while driving it changes almost every loop.
             bool interactiveChanged = forceRedraw || state.vexnet != lastVexnet || state.fieldMode != lastFieldMode ||
                                       driverMenuAvailable != lastDriverMenuAvailable ||
                                       stressModalOpen != lastStressModalOpen || stressKey != lastStressKey ||
-                                      autonPickerOpen != lastPickerOpen || state.selectedAuton != lastAuton;
+                                      autonPickerOpen != lastPickerOpen || state.selectedAuton != lastAuton ||
+                                      autonSave != lastAutonSave;
             bool telemetryChanged = state.battery != lastBattery || tempsNow != lastTemps;
             bool telemetryDue = telemetryChanged && (nowMs - lastTelemetryRedraw >= TELEMETRY_REDRAW_INTERVAL_MS);
 
@@ -216,6 +225,7 @@ void startScreenTask(ScreenConfig config) {
             lastStressKey = stressKey;
             lastPickerOpen = autonPickerOpen;
             lastAuton = state.selectedAuton;
+            lastAutonSave = autonSave;
             forceRedraw = false;
 
             pros::delay(35);
