@@ -208,7 +208,7 @@
       "kind": "driveStraight",
       "distance": 36.0,
       "forwards": true,
-      "maxSpeed": 80.0,
+      "maxSpeed": 60.0,
       "timeout": 1500
     },
     {
@@ -324,7 +324,7 @@
       "kind": "driveStraight",
       "distance": 36.0,
       "forwards": true,
-      "maxSpeed": 80.0,
+      "maxSpeed": 60.0,
       "timeout": 1500
     },
     {
