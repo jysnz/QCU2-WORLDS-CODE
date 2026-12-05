@@ -6,8 +6,13 @@
   ],
   "blocks": [
     {
+      "kind": "liftCombo",
+      "combo": "arm_stall_down",
+      "waitLift": "YES"
+    },
+    {
       "kind": "liftToAngle",
-      "angle": 80.0,
+      "angle": 70.0,
       "waitLift": "NO",
       "timeout": 2000
     },
@@ -15,7 +20,7 @@
       "kind": "moveToPoint",
       "x": -53.4,
       "y": -29.6,
-      "timeout": 1500,
+      "timeout": 1400,
       "forwards": true,
       "maxSpeed": 127.0,
       "minSpeed": 0.0,
@@ -333,6 +338,48 @@
       "position": "DROP",
       "waitLift": "YES",
       "timeout": 2000
+    },
+    {
+      "kind": "swingToHeading",
+      "theta": 231.1,
+      "side": "RIGHT",
+      "timeout": 2000,
+      "forwards": false,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 0,
+      "earlyExitRange": 0.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 243.27,
+      "timeout": 1250,
+      "direction": "AUTO",
+      "maxSpeed": 127,
+      "minSpeed": 0,
+      "earlyExitRange": 0.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": 0.6,
+      "y": -12.9,
+      "timeout": 2200,
+      "forwards": false,
+      "maxSpeed": 127,
+      "minSpeed": 0,
+      "earlyExitRange": 0.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
     }
   ],
   "waypoints": []

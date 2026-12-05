@@ -2297,6 +2297,26 @@ class Calibration(unittest.TestCase):
         self.assertAlmostEqual(drift[2], 0.0, places=1)
 
 
+class ClawArmAngle(unittest.TestCase):
+    def test_code_reads_back_and_goes_to_the_brain(self):
+        for wait in ("YES", "NO"):
+            b = pc.new_block("clawArmToAngle", armAngle=135.0, waitLift=wait, timeout=1500)
+            with tempfile.TemporaryDirectory() as d:
+                cpp = os.path.join(d, "autonomous.cpp")
+                with open(cpp, "w", encoding="utf-8") as f:
+                    f.write("\n".join(("// BEGIN planner: a", "void a() {", "    " + pc.block_code(b),
+                                       "}", "// END planner: a", "")))
+                _start, blocks, skipped = pc.read_auto_function("a", cpp)
+            self.assertEqual((blocks, skipped), ([b], []))
+            fields = pc.block_to_plan_add(b).split()
+            self.assertEqual(int(fields[2]), pc.KINDS.index("clawArmToAngle"))
+            self.assertEqual((float(fields[5]), int(fields[9])), (135.0, 0 if wait == "YES" else 1))
+
+    def test_never_below_home(self):
+        b = pc.new_block("clawArmToAngle", armAngle=-20.0)
+        self.assertEqual(pc.block_code(b), "clawArmRunAngle(0.0, false, 2000);")
+
+
 if __name__ == "__main__":
     unittest.main()
 

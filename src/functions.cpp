@@ -9,6 +9,7 @@
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1293,6 +1294,9 @@ void homeLift(bool force, bool (*cancelled)()) {
   controller.rumble(homed ? "." : "--");
 }
 
+// True once homeLiftArm() has zeroed the claw arm on its end stop, so its angles mean something.
+static std::atomic<bool> clawArmHomed{false};
+
 void homeLiftArm(bool (*cancelled)(), bool allowAutonomous) {
   constexpr int HOME_MV = 3000;
   constexpr double STALL_RPM = 2.0;
@@ -1323,7 +1327,35 @@ void homeLiftArm(bool (*cancelled)(), bool allowAutonomous) {
   }
   const bool stopped = claw_arm.brake() == 1;
   const bool homed = stalled && stopped && canHome() && claw_arm.tare_position() == 1;
+  if (homed) clawArmHomed = true;
   controller.rumble(homed ? "." : "--");
+}
+
+bool clawArmRunAngle(double degrees, bool async, int timeoutMs, bool (*cancelled)()) {
+  constexpr int RPM = 100;               // the same speed as the driver's buttons
+  constexpr double ARRIVED_DEG = 4.0;
+  auto stopped = [cancelled] { return pros::competition::is_disabled() || (cancelled && cancelled()); };
+  if (stopped()) return false;
+  if (!clawArmHomed) homeLiftArm(cancelled, true);
+  if (!clawArmHomed) {
+    runlog::event("claw arm not homed: it was not moved");
+    return false;
+  }
+  const uint32_t limit = static_cast<uint32_t>(std::max(0, timeoutMs));
+  uint32_t start = pros::millis();
+  while (liftTuningDeviceBusy(LIFT_DEV_CLAW_ARM) && !stopped() && pros::millis() - start < limit) pros::delay(10);
+  if (liftTuningDeviceBusy(LIFT_DEV_CLAW_ARM) || stopped()) return false;
+  const double target = -std::max(0.0, degrees); // homing goes positive, so away from the stop is negative
+  if (claw_arm.move_absolute(target, RPM) != 1) return false;
+  if (async) return true;
+  start = pros::millis();
+  while (!stopped() && pros::millis() - start < limit) {
+    if (std::fabs(claw_arm.get_position() - target) <= ARRIVED_DEG) return true;
+    pros::delay(10);
+  }
+  claw_arm.brake(); // held up or cancelled: don't keep pushing
+  runlog::event("claw arm stopped at %.0f of %.0f deg", -claw_arm.get_position(), -target);
+  return false;
 }
 
 

@@ -156,6 +156,11 @@ void liftTuningLoad();           // boot: the settings built into the code
 void liftTuningBeginDriver();    // driver control start: applies the start position
 void liftTuningResetDriverActions(); // clears pending levels and motor steps when opening the driver menu
 double liftTuningForwardLimit(); // X stops driving the lift forward past this
+// The scoring levels and combos by index, as liftRunLevel() and liftRunCombo() number them.
+int liftTuningLevelCount();
+const char *liftTuningLevelNameAt(int idx); // "--" outside the list
+int liftTuningComboCount();
+const char *liftTuningComboNameAt(int idx); // "--" outside the list
 // Step to the next (+1) / previous (-1) scoring level: the lift drives there and its combo plays.
 // Returns the level's name.
 const char *liftTuningStepLevel(int direction);

@@ -206,6 +206,10 @@ void liftTuningLoad() {
 }
 
 double liftTuningForwardLimit() { return cfg.forwardLimit; }
+int liftTuningLevelCount() { return cfg.levelCount; }
+const char *liftTuningLevelNameAt(int idx) { return idx >= 0 && idx < cfg.levelCount ? cfg.levels[idx].name : "--"; }
+int liftTuningComboCount() { return cfg.comboCount; }
+const char *liftTuningComboNameAt(int idx) { return idx >= 0 && idx < cfg.comboCount ? cfg.combos[idx].name : "--"; }
 
 // === 2. Executor ============================================================
 struct MotorSlot {

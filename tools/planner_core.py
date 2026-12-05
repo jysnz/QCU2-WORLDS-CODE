@@ -65,7 +65,8 @@ KINDS = ["turnToHeading", "turnToPoint", "swingToHeading", "swingToPoint",
          "driveStraight",               # 22: so many inches along the heading it has
          "goToMatchload",               # (like shootAtGoal, never reaches it)
          "liftToAngle",                 # 24: the lift to any angle
-         "holdTurn"]                    # 25: turn in place, holding the spot
+         "holdTurn",                    # 25: turn in place, holding the spot
+         "clawArmToAngle"]              # 26: the claw arm motor to any angle
 # index 16 = StepKind::ODOM_RESET (15 is the brain's RELOCALIZE; shootAtGoal never reaches it)
 MOTIONS = set(KINDS[:6])   # the ones that actually drive (async on the robot)
 # goToPin drives too, but it is one blocking call (open claws, lift, drive, close claws), so it
@@ -762,7 +763,8 @@ def shoot_points(goal, side, standoff, clr, toward=None):
 # spot it has reached. They get their own section in the window and a badge on
 # the map at the pose where they happen.
 FUNCTIONS = ["homeClawArm", "liftCombo", "liftToLevel", "claw", "homeLift", "shootToGoal", "autoGrabPin", "odomReset",
-             "pinPickup", "liftWait", "stallReset", "driveStraight", "liftToAngle", "holdTurn"]
+             "pinPickup", "liftWait", "stallReset", "driveStraight", "liftToAngle", "holdTurn",
+             "clawArmToAngle"]
 FUNCTION_COLORS = {k: "#d8d8d8" for k in FUNCTIONS}   # neutral: no colour per function
 
 
@@ -829,6 +831,11 @@ LIFT_LIMIT_DEG = _lift_limit()
 def lift_angle(b):
     """A liftToAngle block's angle, kept within what the lift can reach."""
     return min(max(float(b.get("angle", 0.0)), 0.0), LIFT_LIMIT_DEG)
+def arm_angle(b):
+    """A clawArmToAngle block's angle: degrees from the arm's home stop, never below it."""
+    return max(float(b.get("armAngle", 0.0)), 0.0)
+
+
 PICKUP_RAISE_DEG = 280.0    # ClawAutoGrab::RAISE_DEG: how far pinPickup raises the lift
 PICKUP_FROM_MAX_DEG = 20.0  # ...from no higher than this
 CLAW_WHICH = ["CLAW"]     # the robot has one claw (older plans may still say BOTH / CLAW 1 / CLAW 2)
@@ -854,6 +861,7 @@ PARAM_SPEC = {
     "usePose": (False, "bool"),                 # goToPin: True = drive there with moveToPose (no camera steering)
     "ms": (500, "int"),
     "angle": (300.0, "num"),                    # liftToAngle: degrees up from the bottom
+    "armAngle": (90.0, "num"),                   # clawArmToAngle: motor degrees from the arm's home stop
     "holdPosition": ("YES", ["YES", "NO"]),      # holdTurn: NO = the same turn without the correction
     "level": (DEFAULT_LIFT_LEVEL, LIFT_LEVELS), "position": ("LIFT", ["LIFT", "DROP"]),
     "combo": (next(iter(LIFT_COMBOS), ""), LIFT_COMBOS),
@@ -918,6 +926,7 @@ KIND_PARAMS = {
     "liftToLevel": ["level", "position", "waitLift", "timeout"],
     "claw": ["clawWhich", "clawState"],
     "liftToAngle": ["angle", "waitLift", "timeout"],
+    "clawArmToAngle": ["armAngle", "waitLift", "timeout"],
     # turn in place to theta, correcting forward / backward creep (brain: turnHold)
     "holdTurn": ["theta", "holdPosition", "maxSpeed", "timeout"],
     "homeLift": ["waitLift"],
@@ -1059,6 +1068,9 @@ def block_code(b):
     if k == "liftToAngle":
         asynchronous = "false" if b["waitLift"] == "YES" else "true"
         return f"liftRunAngle({lift_angle(b):.1f}, {asynchronous}, {int(b['timeout'])});"
+    if k == "clawArmToAngle":
+        asynchronous = "false" if b["waitLift"] == "YES" else "true"
+        return f"clawArmRunAngle({arm_angle(b):.1f}, {asynchronous}, {int(b['timeout'])});"
     if k == "claw":
         return "setClawPiston(true);" if b["clawState"] == "ON" else "setClawPiston(false);"
     if k == "homeLift":
@@ -1163,7 +1175,8 @@ KIND_GLYPH = {"moveToPoint": "→", "moveToPose": "↝", "turnToHeading": "↻",
               "swingToHeading": "↷", "swingToPoint": "↷", "wait": "⏱", "setPose": "◎",
               "waitUntilDone": "·", "liftToLevel": "⇧", "claw": "◐", "homeLift": "⌂",
               "goToPin": "●", "pinPickup": "●", "liftWait": "◌", "goToMatchload": "✦", "shootToGoal": "✦", "autoGrabPin": "◉", "shootAtGoal": "✦",
-              "odomReset": "⌖", "stallReset": "⇥", "driveStraight": "↑", "liftToAngle": "⇧", "holdTurn": "↻"}
+              "odomReset": "⌖", "stallReset": "⇥", "driveStraight": "↑", "liftToAngle": "⇧", "holdTurn": "↻",
+              "clawArmToAngle": "∠"}
 ROW_COLORS = {"drive": "#e8eaf0", "func": "#9db4ff", "quiet": "#6b7280"}
 
 
@@ -1203,6 +1216,8 @@ def block_summary(b):
                 + f" speed {b['maxSpeed']:g} {int(b['timeout'])}ms")
     if k == "liftToAngle":
         return f"liftToAngle {lift_angle(b):g} deg" + (" (async)" if b["waitLift"] == "NO" else "")
+    if k == "clawArmToAngle":
+        return f"clawArmToAngle {arm_angle(b):g} deg" + (" (async)" if b["waitLift"] == "NO" else "")
     if k == "claw":
         return f"claw {b['clawState']}"
     if k == "homeLift":
@@ -1274,6 +1289,9 @@ def block_to_plan_add(b):
     if b["kind"] == "liftToAngle":      # the heading slot = the degrees, sideIdx = 0 wait / 1 don't
         return "PLAN ADD {} 0 0 {:.1f} {} 1 0 {} 127 0 0 0.6 0".format(
             k, lift_angle(b), t, 0 if b["waitLift"] == "YES" else 1)
+    if b["kind"] == "clawArmToAngle":   # as liftToAngle: heading slot = degrees, sideIdx = 0 wait / 1 don't
+        return "PLAN ADD {} 0 0 {:.1f} {} 1 0 {} 127 0 0 0.6 0".format(
+            k, arm_angle(b), t, 0 if b["waitLift"] == "YES" else 1)
     if b["kind"] == "claw":             # dirIdx = which claw, sideIdx = 0 extend / 1 retract
         return "PLAN ADD {} 0 0 0 0 1 {} {} 127 0 0 0.6 0".format(
             k, (CLAW_WHICH.index(b["clawWhich"]) if b["clawWhich"] in CLAW_WHICH else 0), CLAW_STATES.index(b["clawState"]))
@@ -1767,6 +1785,9 @@ def parse_auto_line(line):
         return new_block("holdTurn", **vals)
     if fn == "liftRunAngle":
         return new_block("liftToAngle", angle=float(pos[0]),
+                         waitLift="NO" if pos[1] == "true" else "YES", timeout=int(pos[2]))
+    if fn == "clawArmRunAngle":
+        return new_block("clawArmToAngle", armAngle=float(pos[0]),
                          waitLift="NO" if pos[1] == "true" else "YES", timeout=int(pos[2]))
     if fn == "shootToGoal":
         return new_block("shootToGoal", timeout=int(float(pos[0])) if pos else 2000)
@@ -4121,6 +4142,8 @@ def step_seconds(b, ms):
         return ms / 1000.0, 0.0
     if k == "homeLift" and b.get("waitLift") == "NO":
         return 0.0, 0.0
+    if k == "clawArmToAngle":
+        return 0.0, 0.5 if b.get("waitLift") == "YES" else 0.0
     if k in ("liftToLevel", "liftToAngle"):
         return 0.0, 0.8 if b.get("waitLift") == "YES" else 0.0
     return 0.0, extra_seconds(k)
@@ -4162,7 +4185,8 @@ def frame_at(frames, seconds):
 # before the pickup or the shot presses into the matchload / goal on purpose, so a stall within
 # CONTACT_IN (or the shot's push + 1.5 in) of its point counts as there.
 CONTACT_IN = 3.0
-_CONTACT_SKIP = ("waitUntilDone", "turnToPoint", "turnToHeading", "liftWait", "liftToLevel", "liftToAngle", "claw")
+_CONTACT_SKIP = ("waitUntilDone", "turnToPoint", "turnToHeading", "liftWait", "liftToLevel", "liftToAngle", "claw",
+                 "clawArmToAngle")
 
 
 def strict_drives(sub, b):
@@ -4437,7 +4461,7 @@ def acts_after(blocks, i):
     for b in blocks[i + 1:]:
         if b["kind"] in MOTIONS or b["kind"] in ("goToPin",) + EXPANDED:
             return None
-        if b["kind"] in ("claw", "shootToGoal", "liftToLevel", "liftToAngle", "liftCombo"):
+        if b["kind"] in ("claw", "shootToGoal", "liftToLevel", "liftToAngle", "liftCombo", "clawArmToAngle"):
             return b["kind"]
     return None
 

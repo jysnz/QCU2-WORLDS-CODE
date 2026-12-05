@@ -8,6 +8,7 @@
 
 #include "driver_menu.hpp"
 #include "canvas.hpp"
+#include "code_planner.hpp"
 #include "distance_diag.hpp"
 #include "fieldctl/fieldctl.hpp"
 #include "lift_tuning.hpp"
@@ -323,11 +324,12 @@ struct Item {
     const char *label;
     const char *sub;
 };
-enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_TEST, ITEM_LIFT, ITEM_MONITOR, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_COUNT };
+enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_CODE, ITEM_TEST, ITEM_LIFT, ITEM_MONITOR, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_COUNT };
 const Item kItems[ITEM_COUNT] = {
     {"DRIVE", "joystick driving"},
     {"PID TUNING", "angular + lateral"},
     {"PATH PLANNER", "drive to a point"},
+    {"CODE PLANNER", "type steps, run"},
     {"TEST MOTORS", "drivetrain, 2 s each"},
     {"LIFT TUNER", "levels, combos, angles"},
     {"MOTOR MONITOR", "live RPM"},
@@ -335,7 +337,7 @@ const Item kItems[ITEM_COUNT] = {
     {"DISTANCE", "sensor check + calibrate"},
     {"ODOM SETUP", "pose, trackers, calibrate"},
 };
-const int kGridX0 = 15, kGridX1 = 465, kGridY0 = 58, kRowH = 48, kGap = 4, kCols = 3;
+const int kGridX0 = 15, kGridX1 = 465, kGridY0 = 58, kRowH = 37, kGap = 3, kCols = 3; // 4 rows above the footer
 
 Rect itemRect(int i) {
     int colW = (kGridX1 - kGridX0 - (kCols - 1) * kGap) / kCols;
@@ -351,9 +353,9 @@ void drawHome() {
         frame.card(r.x0, r.y0, r.x1, r.y1, 8, CARD, AXIS);
         frame.fillRoundRect(r.x0, r.y0, r.x0 + 5, r.y1, 3, CYAN);
         const Font &f = frame.textWidth(FONT_MEDIUM, kItems[i].label) <= r.x1 - r.x0 - 27 ? FONT_MEDIUM : FONT_SMALL;
-        frame.text(f, r.x0 + 14, r.y0 + 5, kItems[i].label, WHITE);
-        frame.text(FONT_SMALL, r.x0 + 14, r.y1 - 20, kItems[i].sub, GRAY);
-        frame.text(FONT_SMALL, r.x1 - 12, r.y0 + 6, ">", CYAN);
+        frame.text(f, r.x0 + 14, r.y0 + 2, kItems[i].label, WHITE);
+        frame.text(FONT_SMALL, r.x0 + 14, r.y1 - 17, kItems[i].sub, GRAY);
+        frame.text(FONT_SMALL, r.x1 - 12, r.y0 + 3, ">", CYAN);
     }
     footer("To leave a tool, hold the top-right corner of this screen for 1 second.", GRAY);
     frame.present();
@@ -739,6 +741,7 @@ void driverMenuControl() {
                         return;
                     case ITEM_PID: runTool("PID", pidTunerControl); break;
                     case ITEM_PLANNER: runTool("PLANNER", laptopPlanScreen); break; // the map planner; the old editor is a button on it
+                    case ITEM_CODE: runTool("CODE", codePlannerControl); break;
                     case ITEM_LIFT: runTool("LIFT", liftTunerControl); break;
                     case ITEM_DISTANCE: runTool("DISTANCE", distanceDiagControl); break;
                     case ITEM_ODOM: runTool("ODOM", odomSetupControl); break;

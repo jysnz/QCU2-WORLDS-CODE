@@ -10,6 +10,7 @@
 #include "lift_tuning.hpp"
 #include "motors.hpp"
 #include "path_planner.hpp"
+#include "plan_runner.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
 #include "run_log.hpp"
@@ -25,27 +26,11 @@
 
 namespace {
 
+using namespace planRunner; // Kind, Step, Status
+
 // -- Palette (same as the menu) --
 const std::uint32_t BG = 0x0A0A0F, CARD = 0x161B22, CYAN = 0x00F0FF, ORANGE = 0xFF8C00, GREEN = 0x2ECC71;
 const std::uint32_t RED = 0xFF4D4D, GRAY = 0x777777, AXIS = 0x2D2D38, FOOTER_BG = 0x18181F, WHITE = 0xFFFFFF;
-
-enum Kind {
-    TURN_HDG = 0, TURN_PT, SWING_HDG, SWING_PT, MOVE_PT, MOVE_POSE, WAIT, SET_POSE, WAIT_DONE,
-    LIFT_LEVEL, CLAW, HOME_LIFT, GO_PIN, SHOOT, AUTO_GRAB, SHOOT_AT, ODOM_RESET, LIFT_COMBO, HOME_CLAW_ARM,
-    PIN_PICKUP, LIFT_WAIT, STALL_RESET, DRIVE_STRAIGHT,
-    GO_MATCHLOAD, // never sent: the planner expands it (its number keeps the ones after it in step)
-    LIFT_ANGLE, HOLD_TURN, KIND_COUNT
-};
-enum Status { IDLE = 0, RUNNING = 1, DONE = 2, CANCELLED = 3 };
-
-struct Step {
-    int kind = 0;
-    float x = 0, y = 0, theta = 0;
-    int timeoutMs = 0;
-    bool forwards = true;
-    int dirIdx = 0, sideIdx = 0;
-    float maxSpeed = 127, minSpeed = 0, earlyExit = 0, lead = 0.6f, drift = 0;
-};
 
 const size_t kMaxSteps = 320; // (a Go to matchload with cycles is about 18 steps a cycle)
 const int kMaxTrail = 30;        // points sent to the laptop (the trail is thinned to this)
@@ -68,7 +53,7 @@ std::uint32_t driveAt = 0;
 bool driveActive = false;
 
 // -- run state (written by the worker, read by the screen) --
-std::atomic<int> status{IDLE};
+std::atomic<int> runState{IDLE};
 std::atomic<int> curBlock{-1};
 std::atomic<int> skipped{0};
 std::atomic<bool> workerExit{false};
@@ -137,19 +122,25 @@ void runStep(const Step &s) {
         moveToPointSmooth(s.x, s.y, s.timeoutMs,
                           {.forwards = s.forwards, .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed,
                            .earlyExitRange = s.earlyExit},
-                          s.drift, s.lead, false, std::max(1, int(s.sideIdx)));
+                          s.drift, s.lead, s.async, std::max(1, int(s.sideIdx)));
         break;
     case MOVE_POSE:
         chassis.moveToPose(s.x, s.y, s.theta, s.timeoutMs,
                            {.forwards = s.forwards, .horizontalDrift = s.drift, .lead = s.lead,
-                            .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed, .earlyExitRange = s.earlyExit}, false);
+                            .maxSpeed = s.maxSpeed, .minSpeed = s.minSpeed, .earlyExitRange = s.earlyExit}, s.async);
         break;
     case WAIT: sleepOrCancel(s.timeoutMs); break;
     case SET_POSE: chassis.setPose(s.x, s.y, s.theta); break;
     case WAIT_DONE: waitForPlannerMotion(); break;
+    case WAIT_UNTIL: // only while a motion runs: with none, LemLib's wait would never return
+        if (chassis.isInMotion()) chassis.waitUntil(s.theta);
+        break;
     case LIFT_LEVEL: liftRunLevel(s.dirIdx, s.drift > 0.5f, s.sideIdx != 0, s.timeoutMs); break;
     case LIFT_COMBO: liftRunCombo(s.dirIdx, s.sideIdx != 0); break;
     case LIFT_ANGLE: liftRunAngle(s.theta, s.sideIdx != 0, s.timeoutMs); break; // the theta slot: degrees
+    case CLAW_ARM_ANGLE: // the theta slot: degrees from home, sideIdx 0 wait / 1 don't
+        clawArmRunAngle(s.theta, s.sideIdx != 0, s.timeoutMs, [] { return cancelRun.load() || workerExit.load(); });
+        break;
     case CLAW: setClawPiston(s.sideIdx == 0); break; // sideIdx 0 = extend (on), 1 = retract (off)
     case SHOOT: shootToGoal(s.timeoutMs); break;
     case HOME_LIFT: // sideIdx 1 = carry on while it comes down
@@ -194,10 +185,10 @@ void runStep(const Step &s) {
         break;
     default: skipped++; break; // hardware this robot does not have
     }
-    if (s.kind >= TURN_HDG && s.kind <= SWING_PT) {
+    if (s.kind >= TURN_HDG && s.kind <= MOVE_POSE) {
         // Give the async LemLib motion task a tick to start, as in debi's runner.
         pros::delay(10);
-        waitForPlannerMotion();
+        if (!s.async) waitForPlannerMotion();
     }
 }
 
@@ -214,7 +205,7 @@ void workerTask(void *) {
             trail.clear();
             cancelRun = false;
             skipped = 0;
-            status = RUNNING;
+            runState = RUNNING;
         }
         mtx.give();
         if (req == -2) {
@@ -231,13 +222,14 @@ void workerTask(void *) {
             runlog::event("step %d begin", i);
             runStep(plan[i]);
         }
+        waitForPlannerMotion(); // a last step left running (async) is still part of the run
         if (cancelRun || workerExit) cancelled = true;
         if (cancelled) {
             chassis.cancelAllMotions();
             runlog::event("cancelled");
         }
         runlog::end(cancelled ? "CANCELLED" : "DONE");
-        status = cancelled ? CANCELLED : DONE;
+        runState = cancelled ? CANCELLED : DONE;
     }
 }
 
@@ -271,7 +263,7 @@ void draw(int count, float x, float y, float th, const char *health) {
     frame.fillRoundRect(kBackX0, kBackY0, kBackX1, kBackY1, 6, BG);
     frame.text(FONT_SMALL, kBackX0 + 12, kBackY0 + 7, "< BACK", 0xCCCCCC);
 
-    int st = status;
+    int st = runState;
     frame.card(15, 58, 465, 160, 8, CARD, AXIS);
     frame.text(FONT_SMALL, 27, 66, "Plan on the robot", GRAY);
     char buf[80];
@@ -308,7 +300,66 @@ void draw(int count, float x, float y, float th, const char *health) {
     frame.present();
 }
 
+pros::Task *worker = nullptr;
+
 } // namespace
+
+namespace planRunner {
+
+void close();
+
+void open() {
+    close(); // one left behind by a screen that was cut off (the robot was disabled)
+    workerExit = false;
+    cancelRun = false;
+    mtx.take();
+    runRequest = -2;
+    runState = IDLE;
+    curBlock = -1;
+    trail.clear();
+    mtx.give();
+    if (!worker) worker = new pros::Task(workerTask, nullptr, "plan runner");
+}
+
+void close() {
+    if (!worker) return;
+    cancelRun = true;
+    workerExit = true;
+    chassis.cancelAllMotions();
+    worker->join();
+    delete worker;
+    worker = nullptr;
+    runState = IDLE;
+    curBlock = -1;
+}
+
+void run(const std::vector<Step> &plan, int only) {
+    mtx.take();
+    if (runState != RUNNING) {
+        steps = plan;
+        runRequest = only < 0 ? -1 : only;
+        runState = RUNNING;
+        curBlock = -1;
+    }
+    mtx.give();
+}
+
+void stop() {
+    mtx.take();
+    if (runRequest != -2) { // not picked up yet
+        runRequest = -2;
+        runState = CANCELLED;
+    } else if (runState == RUNNING) {
+        cancelRun = true;
+    }
+    mtx.give();
+    chassis.cancelAllMotions();
+}
+
+Status status() { return Status(runState.load()); }
+int currentStep() { return curBlock; }
+
+} // namespace planRunner
 
 // --- Public ---------------------------------------------------------------------------------------------
 void laptopPlanHandleLine(const char *line) {
@@ -316,9 +367,9 @@ void laptopPlanHandleLine(const char *line) {
         const char *rest = line + 5;
         if (std::strncmp(rest, "CLEAR", 5) == 0) {
             mtx.take();
-            if (status != RUNNING) {
+            if (runState != RUNNING) {
                 steps.clear();
-                status = IDLE;
+                runState = IDLE;
                 curBlock = -1;
             }
             mtx.give();
@@ -330,7 +381,7 @@ void laptopPlanHandleLine(const char *line) {
                 s.kind = k >= 0 && k < KIND_COUNT ? k : KIND_COUNT;
                 s.forwards = fwd != 0;
                 mtx.take();
-                if (steps.size() < kMaxSteps && status != RUNNING) steps.push_back(s);
+                if (steps.size() < kMaxSteps && runState != RUNNING) steps.push_back(s);
                 mtx.give();
             }
         } else if (std::strncmp(rest, "RUN", 3) == 0) {
@@ -377,15 +428,11 @@ void laptopPlanHandleLine(const char *line) {
 }
 
 void laptopPlanScreen() {
-    workerExit = false;
-    cancelRun = false;
     mtx.take();
-    runRequest = -2;
     stopRequest = poseRequest = homeRequest = driveActive = homing = false;
     resetPose.reset();
-    trail.clear();
     mtx.give();
-    pros::Task worker(workerTask, nullptr, "laptop plan");
+    planRunner::open();
 
     std::uint32_t lastDraw = 0, lastTrail = 0;
     std::uint32_t healthSample = 0;
@@ -420,7 +467,7 @@ void laptopPlanScreen() {
         int dl, dr;
         bool drive;
         mtx.take();
-        const bool running = status == RUNNING;
+        const bool running = runState == RUNNING;
         stop = stopRequest || (homeRequest && running);
         if (stopRequest) {
             homeRequest = false;
@@ -446,7 +493,7 @@ void laptopPlanScreen() {
                 steps.clear();
                 runRequest = -2;
                 curBlock = -1;
-                status = IDLE;
+                runState = IDLE;
             }
         }
         drive = driveActive && now - driveAt < 400;
@@ -494,7 +541,7 @@ void laptopPlanScreen() {
 
         // -- pose + path --
         lemlib::Pose pose = chassis.getPose();
-        if (status == RUNNING && now - lastTrail >= 100) {
+        if (runState == RUNNING && now - lastTrail >= 100) {
             lastTrail = now;
             mtx.take();
             if (trail.size() < kStoredTrail) trail.push_back({pose.x, pose.y});
@@ -513,9 +560,9 @@ void laptopPlanScreen() {
             count = (int)steps.size();
             int n = (int)trail.size();
             int stride = std::max(1, (n + kMaxTrail - 1) / kMaxTrail);
-            int pos = std::snprintf(line, sizeof(line), "RUI|PLANNER|%d|%d|%d|%.2f|%.2f|%.2f|", (int)status, (int)curBlock, count,
+            int pos = std::snprintf(line, sizeof(line), "RUI|PLANNER|%d|%d|%d|%.2f|%.2f|%.2f|", (int)runState, (int)curBlock, count,
                                     pose.x, pose.y, pose.theta);
-            const bool withTrail = status == RUNNING || now % kTrailEveryMs < kTrailShowMs;
+            const bool withTrail = runState == RUNNING || now % kTrailEveryMs < kTrailShowMs;
             for (int i = 0; withTrail && i < n && pos < (int)sizeof(line) - 24; i += stride)
                 pos += std::snprintf(line + pos, sizeof(line) - pos, "%s%.1f,%.1f", i ? ";" : "", trail[i].first, trail[i].second);
             mtx.give();
@@ -527,12 +574,7 @@ void laptopPlanScreen() {
     }
 
     // leaving: stop everything the screen started
-    cancelRun = true;
-    workerExit = true;
-    chassis.cancelAllMotions();
+    planRunner::close();
     left_motor_group.move(0);
     right_motor_group.move(0);
-    worker.join();
-    status = IDLE;
-    curBlock = -1;
 }

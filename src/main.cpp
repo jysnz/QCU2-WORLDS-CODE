@@ -1,6 +1,7 @@
 #include "main.h"
 #include "autonomous.hpp"
 #include "auton_select.hpp"
+#include "plan_runner.hpp"
 #include "driver_menu.hpp"
 #include "distance_diag.hpp"
 #include "fieldctl/fieldctl.hpp"
@@ -119,6 +120,7 @@ void initialize() {
     lift.set_encoder_units_all(pros::E_MOTOR_ENCODER_DEGREES);
     startLiftLimitSwitchWatcher();
 
+    claw_arm.set_encoder_units(pros::E_MOTOR_ENCODER_DEGREES);
     claw_arm.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);  // holds its position when Y / RIGHT are released
     liftTuningLoad();  // lift levels / start position / motor functions, as built into the code
     dashboard::showSplash("Calibrating IMU...", "Keep the robot still");
@@ -177,6 +179,7 @@ void opcontrol() {
 }
 void autonomous() {
     closeMotorMonitor();
+    planRunner::close(); // a planner run must not carry on into this
     driverMenuRequested = false;
     if (pros::competition::is_autonomous()) driverMenuActive = false;
     trackingCalibrationClose();
@@ -188,6 +191,7 @@ void autonomous() {
 
 void disabled() {
     closeMotorMonitor();
+    planRunner::close(); // a planner run must not carry on into this
     runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
     driverMenuRequested = false;
     driverMenuActive = false;

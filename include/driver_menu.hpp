@@ -8,13 +8,15 @@
 // Tap DRIVER MENU on the Brain dashboard during driver control. Holding
 // DPAD-LEFT at startup or setting START_IN_DRIVER_MENU also opens it.
 //
-//   [ DRIVE ] [ PID TUNING ] [ PATH PLANNER ]
-//   [ TEST MOTORS ] [ LIFT TUNER ] [ MOTOR MONITOR ]
-//   [ MOTOR TEMPS ] [ DISTANCE ]   [ ODOM SETUP ]
+//   [ DRIVE ]       [ PID TUNING ]    [ PATH PLANNER ]
+//   [ CODE PLANNER ][ TEST MOTORS ]   [ LIFT TUNER ]
+//   [ MOTOR MONITOR][ MOTOR TEMPS ]   [ DISTANCE ]
+//   [ ODOM SETUP ]
 //
 //   DRIVE         closes the menu; driver control carries on normally.
 //   PID TUNING    the on-robot LemLib PID tuner (see pid_tuner.hpp).
 //   PATH PLANNER  the on-brain movement editor from the debi branch (see path_planner.hpp).
+//   CODE PLANNER  build a routine from typed steps on the brain, no map; run and stop it (code_planner.hpp).
 //   LIFT TUNER    the on-robot lift tuner; also what tools/lift_tuner.py talks to.
 //   MOTOR MONITOR live RPM and state of every motor while driving carries on. BACK (or
 //                 holding the top-right corner) returns to this menu.

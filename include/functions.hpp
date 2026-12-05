@@ -91,6 +91,11 @@ void homeLift(bool force = false, bool (*cancelled)() = nullptr);
 // Moves the arm motor in its positive direction and zeroes it at the end stop.
 void homeLiftArm(bool (*cancelled)() = nullptr, bool allowAutonomous = false);
 bool liftIsHomed();
+// Turns the claw arm to `degrees` of motor rotation away from its home end stop (0 = on the stop; below 0
+// counts as 0). It homes the arm first if that has not happened since the program started, and waits out a
+// combo that is using the arm. async true returns as soon as the motor has been told where to go. False
+// when it could not home, did not arrive within timeoutMs (the arm then stops where it is) or was cancelled.
+bool clawArmRunAngle(double degrees, bool async, int timeoutMs, bool (*cancelled)() = nullptr);
 // Calls the lift's present angle 0 without moving it (the laptop tool's "Set lift to 0").
 bool liftZeroHere();
 // Polls the bottom switch and returns whether it is held. Sets the encoder zero on each press, and again

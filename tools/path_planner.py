@@ -1579,7 +1579,8 @@ class PlannerWindow(tk.Toplevel):
         # goToPin is placed by tapping the map (pickMotion), so it is a card here but not a badge
         # (the plain Shoot and Auto-grab cards are gone: Shoot at goal does the shooting and Grab pin the
         # IR grabbing; their blocks still load from old plans)
-        cards = [(kind, None) for kind in ("liftToLevel", "liftToAngle", "claw", "homeLift", "homeClawArm",
+        cards = [(kind, None) for kind in ("liftToLevel", "liftToAngle", "claw", "clawArmToAngle",
+                                            "homeLift", "homeClawArm",
                                             "goToPin", "shootAtGoal", "goToMatchload", "odomReset",
                                             "stallReset", "driveStraight", "holdTurn")]
         cards.extend(("liftCombo", name) for name in LIFT_COMBOS)
@@ -1762,6 +1763,7 @@ class PlannerWindow(tk.Toplevel):
         self.robotHealth.refresh()
 
     FUNCTION_LABELS = {"liftCombo": ("Lift combo", "play saved combo"), "liftToLevel": ("Lift", "to level"), "liftToAngle": ("Lift to angle", "any degrees"), "claw": ("Claw", "open / close"),
+                       "clawArmToAngle": ("Claw arm angle", "any degrees"),
                        "homeLift": ("Home lift", "limit switch"), "homeClawArm": ("Home claw arm", "motor end stop"), "shootToGoal": ("Shoot", "to goal"),
                        "autoGrabPin": ("Auto-grab", "IR closes claws"),
                        "shootAtGoal": ("Shoot at goal", "tap goal + side"),
@@ -5267,6 +5269,7 @@ class PlannerWindow(tk.Toplevel):
                      "backupIn": "back away (min in)",
                      "distance": "distance (in)",
                      "holdPosition": "hold position",
+                     "armAngle": "angle (deg from home)",
                      "stopIfNoPin": "stop if no pin"}.get(name, name)
             if b["kind"] == "goToMatchload":
                 label = {"x": "matchload x", "y": "matchload y", "level": "scoring position",

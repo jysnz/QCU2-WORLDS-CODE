@@ -60,7 +60,7 @@ W, H = 480, 240
 BG, CARD, CYAN, ORANGE, GREEN = 0x0A0A0F, 0x161B22, 0x00F0FF, 0xFF8C00, 0x2ECC71
 RED, GRAY, AXIS, FOOTER, WHITE = 0xFF4D4D, 0x777777, 0x2D2D38, 0x18181F, 0xFFFFFF
 WARM_C, HOT_C = 45, 55   # dashboard::WARM_C / HOT_C
-GRID_X0, GRID_X1, GRID_Y0, ROW_H, GAP, COLS = 15, 465, 58, 48, 4, 3
+GRID_X0, GRID_X1, GRID_Y0, ROW_H, GAP, COLS = 15, 465, 58, 37, 3, 3
 BACK = (396, 14, 468, 40)
 # The DISTANCE page (src/distance_diag.cpp): same rectangles as on the brain, so a click is the same tap.
 D_CLAW = (345, 57, 466, 81)
@@ -70,8 +70,9 @@ PLAN_STATES = ["IDLE", "RUNNING", "DONE", "CANCELLED"]   # the brain's order (sr
 D_STATES = ["NO DATA", "BAD DATA", "STALE", "SENSOR NOT FOUND", "OUT OF RANGE", "OK"]  # the brain's State order
 START = (150, 160, 330, 205)
 TOOL_NAMES = {"PID": "PID TUNING", "PLANNER": "PATH PLANNER", "LIFT": "LIFT TUNER", "INTAKE": "INTAKE TUNER",
-              "DISTANCE": "DISTANCE SENSOR", "ODOM": "ODOM SETUP"}
+              "DISTANCE": "DISTANCE SENSOR", "ODOM": "ODOM SETUP", "CODE": "CODE PLANNER"}
 HOME_ITEMS = [("DRIVE", "joystick driving"), ("PID TUNING", "angular + lateral"), ("PATH PLANNER", "drive to a point"),
+              ("CODE PLANNER", "type steps, run"),
               ("TEST MOTORS", "drivetrain, 2 s each"), ("LIFT TUNER", "levels, combos, angles"),
               ("MOTOR MONITOR", "live RPM"), ("MOTOR TEMPS", "every motor, live"),
               ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate")]
@@ -257,9 +258,9 @@ class Mirror(tk.Canvas):
             x0, y0, x1, y1 = item_rect(i)
             self.rrect(x0, y0, x1, y1, 8, CARD, AXIS)
             self.rrect(x0, y0, x0 + 5, y1, 3, CYAN)
-            self.text(x0 + 14, y0 + 5, label, WHITE, 18, max_w=x1 - 13 - (x0 + 14))   # clear of the ">"
-            self.text(x0 + 14, y1 - 20, sub, GRAY, 12, max_w=x1 - x0 - 24)
-            self.text(x1 - 12, y0 + 6, ">", CYAN, 12)
+            self.text(x0 + 14, y0 + 2, label, WHITE, 15, max_w=x1 - 13 - (x0 + 14))   # clear of the ">"
+            self.text(x0 + 14, y1 - 17, sub, GRAY, 11, max_w=x1 - x0 - 24)
+            self.text(x1 - 12, y0 + 3, ">", CYAN, 12)
         self.footer("To leave a tool, hold the top-right corner of this screen for 1 second.", GRAY)
 
     @staticmethod
@@ -514,6 +515,7 @@ class FakeRobot:
                     else:
                         self.screen, self.tool = "TOOL", {"PID TUNING": "PID", "PATH PLANNER": "PLANNER",
                                                           "LIFT TUNER": "LIFT", "INTAKE TUNER": "INTAKE",
+                                                          "CODE PLANNER": "CODE",
                                                           "DISTANCE": "DISTANCE"}[label]
         elif self.screen == "DISTANCE":
             self._tap_distance(x, y)
