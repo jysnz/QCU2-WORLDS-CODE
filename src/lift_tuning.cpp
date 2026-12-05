@@ -39,6 +39,7 @@
 #include "functions.hpp"
 #include "motors.hpp"
 #include "pros/rtos.hpp"
+#include "pros/screen.hpp"
 #include "run_log.hpp"
 #include <algorithm>
 #include <atomic>
