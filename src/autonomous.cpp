@@ -149,14 +149,13 @@ void skills() {
     while (chassis.isInMotion()) pros::delay(10);  // 50: waitUntilDone
     driveUntilStall(-56.10, -61.80, 269.10, true, 60, 2000, 30, 150, 10);  // 51: stallReset to wall -> (-56.1, -61.8) hdg 269.1 speed 60>30 stall<10rpm/150ms 2000ms
     setClawPiston(false);  // 52: claw OFF
-    chassis.moveToPoint(-42.60, -56.10, 1450, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 53: moveToPoint (-42.6, -56.1) BWD 1450ms
-    liftRunLevel(4, false, false, 5000);  // 54: liftToLevel Level5 LIFT
-    while (chassis.isInMotion()) pros::delay(10);  // 55: waitUntilDone
-    chassis.turnToHeading(0.00, 1900, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 56: turnToHeading hdg 0.0 1900ms
-    while (chassis.isInMotion()) pros::delay(10);  // 57: waitUntilDone
-    pros::delay(500);  // 58: wait 500 ms
-    driveStraight(29.00, 1500, 60);  // 59: driveStraight 29 in speed 60 1500ms
-    liftRunLevel(4, true, false, 2000);  // 60: liftToLevel Level5 DROP
+    chassis.moveToPoint(-53.00, -61.80, 1100, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 53: moveToPoint (-53.0, -61.8) BWD 1100ms
+    while (chassis.isInMotion()) pros::delay(10);  // 54: waitUntilDone
+    swingToHeading(90.00, lemlib::DriveSide::RIGHT, 2950, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 55: swingToHeading hdg 90.0 RIGHT BWD 2950ms
+    while (chassis.isInMotion()) pros::delay(10);  // 56: waitUntilDone
+    liftRunLevel(3, false, false, 2000);  // 57: liftToLevel Level4 LIFT
+    driveStraight(32.00, 1500, 80);  // 58: driveStraight 32 in speed 80 1500ms
+    liftRunLevel(3, true, false, 2000);  // 59: liftToLevel Level4 DROP
 }
 // END planner: skills
 
