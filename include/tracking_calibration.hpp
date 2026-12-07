@@ -24,7 +24,7 @@ private:
     mutable pros::Mutex mutex;
     mutable double rawAnchor = 0, scaledAnchor = 0;
     mutable std::int32_t lastRaw = 0, lastPosition = 0;
-    mutable MedianAverageFilter<5, 3> filter; // median of 5 raw samples, then mean of 3 medians
+    mutable MedianAverageFilter<> filter; // median of raw samples, then mean of the medians
 };
 
 void trackingCalibrationInitialize(double previousVertical, double previousHorizontal);

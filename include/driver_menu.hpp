@@ -61,7 +61,7 @@ bool takeRemoteTouch(int &x, int &y);         // a tap from the laptop window, o
 int remoteSendIntervalMs();                   // how often the laptop link sends (ms)
 
 struct RemotePidCommand {
-  enum Kind { SET, MODE, SEL, DIGIT, TEST, SWEEP, CAL, AUTO_START, AUTO_MODE } kind;
+  enum Kind { SET, MODE, SEL, DIGIT, TEST, SWEEP, CAL, CHECK, AUTO_START, AUTO_MODE } kind;
   int mode = 0;   // 0 = angular, 1 = lateral
   int index = 0;
   float value = 0;

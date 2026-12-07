@@ -4,8 +4,9 @@ ESP32 sketch for the VL53L0X distance sensor. It filters the readings and sends 
 RS-485. Open `VL53L0X_Code.ino` in the Arduino IDE (the folder name must stay `VL53L0X_Code`) and upload it.
 
 - Board: any ESP32 dev board. Library: **Adafruit VL53L0X** (Library Manager).
-- Wiring and settings are at the top of `VL53L0X_Code.ino`. `SENSOR_COUNT` is 1; set it to 2 or 3 if you
-  connect more sensors (they then also need their XSHUT pins).
+- Wiring and settings are at the top of `VL53L0X_Code.ino`. `SENSOR_COUNT` is 2: sensor 0 (the claw) has
+  its XSHUT on GPIO26, sensor 1 on GPIO32; both share SDA / SCL / VIN / GND. With 2 or 3 sensors every one
+  needs its XSHUT wired. Keep `DISTANCE_SENSOR_COUNT` in `include/distance_diag.hpp` equal to `SENSOR_COUNT`.
 - On the brain, tap **DISTANCE** in the driver menu to see whether the sensor is working.
 
 ## What it does to a reading
@@ -33,7 +34,8 @@ One value per connected sensor (`SENSOR_COUNT`): `D:73` with one sensor, `D:73,1
 millimetres, `-1` for no target in range, `-2` for a sensor that did not start. The brain page shows both
 lines so you can see what the filters are doing.
 
-The USB Serial Monitor prints one sensor per line, `D:73 R:74`. `CONSOLE_SENSOR` in the sketch picks which one.
+The USB Serial Monitor prints one line per reading with every sensor on it: `D:73,120 R:74,121` (with one
+sensor, `D:73 R:74 XSHUT:1`).
 
 ## If it does not work
 
@@ -45,6 +47,9 @@ Open the Arduino **Serial Monitor** at 115200 baud. Lines starting with `#` are 
 | `# I2C devices answering: 0` | Nothing at all is on the bus. | The sketch drives the XSHUT pin (GPIO26, XSHUT_PINS[0]) high at boot for a single sensor, so an XSHUT wired there is released. If XSHUT goes elsewhere, leave it unconnected or tie it to 3V3. If you tried all of this, the sensor may be damaged (for example from VIN and GND having been swapped). |
 | `rst:0x1 (POWERON_RESET)` again and again | The board lost power. This is not a crash in the program. | A short or swapped VIN / GND on the sensor, a weak USB cable or port, or the RS-485 module pulling too much from 3V3. Try unplugging the sensor and the RS-485 module: if the resets stop, add them back one at a time. |
 | `# boot: last reset = ...` | The reason for the last restart, in words. | |
+| `# sensor 1: nothing answers when GPIO32 (its XSHUT) goes high` | The second sensor never woke up. | Its VIN, GND, SDA, SCL, and its XSHUT wire to GPIO32. |
+| `# sensor N started ... Its XSHUT is NOT on GPIO..` | That sensor works, but its XSHUT wire does not reach the pin. | Fine while only one sensor is like that. If both are, neither works: wire both XSHUTs. |
+| `# XSHUT check: GPIO.. high -> nothing wakes` | Printed while the sketch works out which sensor has no working XSHUT. | |
 | `D:x,-1,-2` | Working; the sensor sees no target within about 1.2 m. | |
 
 On the brain, the DISTANCE page shows the same thing: NO DATA = nothing arrives over RS-485, SENSOR NOT FOUND =

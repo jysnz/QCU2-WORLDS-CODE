@@ -15,6 +15,7 @@
 #include "pros/abstract_motor.hpp"
 #include "pros/adi.hpp"
 #include "pros/motors.hpp"
+#include "pros/optical.hpp"
 #include "pros/rtos.hpp"
 #include "screen_task.hpp"
 #include <algorithm>
@@ -46,60 +47,74 @@ static bool driverMenuAvailable() {
 // ─────────────────────────────────────────────────────────────────────────────
 // Motor & sensor definitions
 // ─────────────────────────────────────────────────────────────────────────────
-pros::MotorGroup left_motor_group({-8, 9, 10, -11, 12}, pros::MotorGears::green);
-pros::MotorGroup right_motor_group({-3, 4, -5, 6, -7}, pros::MotorGears::green);
-pros::MotorGroup intake2({17, -16}, pros::MotorGears::green);
-pros::MotorGroup lift({14, -18}, pros::MotorGears::green);
-pros::Motor claw_arm(19);  // Y = forward, RIGHT = backward (see jawheadControl)
+pros::MotorGroup left_motor_group({-11, 12, -13, 14, -15}, pros::MotorGears::green);
+pros::MotorGroup right_motor_group({16, -17, 18, -19, 20}, pros::MotorGears::green);
+pros::MotorGroup intake2({-3, 4}, pros::MotorGears::blue);
+pros::MotorGroup lift({-1, 2}, pros::MotorGears::blue);
+pros::Motor claw_arm(-5, pros::MotorGears::blue);  // Y = forward, RIGHT = backward (see jawheadControl)
 
 // ADI devices on the Brain.
 pros::adi::Pneumatics lift_arm_orientation('A', false);  // RIGHT toggles it
+pros::Optical opticalSensor(6);
 pros::adi::Pneumatics claw_piston('B', false);
 pros::adi::DigitalIn lift_limit_switch('D');
 
 // What the IMU reads after the robot is turned a true 360 degrees (356.05 was measured on the debi
 // branch's robot; re-measure for this one). 360.0 = no correction.
-constexpr double INERTIAL_SCALE = 355.43;
-ScaledImu imu(21, INERTIAL_SCALE);
+constexpr double INERTIAL_SCALE = 360.2550;
+ScaledImu imu(8, INERTIAL_SCALE);
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
 
 // ─── LemLib Setup ───
 // Robot body size, inches (not used by LemLib; for reference / planner use).
-constexpr double ROBOT_WIDTH = 13.25;
-constexpr double ROBOT_LENGTH = 17.25;
-constexpr double TRACK_WIDTH = 10.744;
+constexpr double ROBOT_WIDTH = 13.9;
+constexpr double ROBOT_LENGTH = 14.85;
+constexpr double TRACK_WIDTH = 10.7;
 constexpr double DRIVE_RPM = 450;
 // Remote Touch writes the active and previous tracking wheel diameters here, in inches.
-constexpr float VERTICAL_WHEEL_DIAMETER = 2.1087315;
-constexpr float HORIZONTAL_WHEEL_DIAMETER = 2.0869565f;
-constexpr float PREVIOUS_VERTICAL_WHEEL_DIAMETER = 2.0931906f;
-constexpr float PREVIOUS_HORIZONTAL_WHEEL_DIAMETER = 2;
+constexpr float VERTICAL_WHEEL_DIAMETER = 2.0448;
+constexpr float HORIZONTAL_WHEEL_DIAMETER = 2.0475f;
+constexpr float PREVIOUS_VERTICAL_WHEEL_DIAMETER = 2.0448f;
+constexpr float PREVIOUS_HORIZONTAL_WHEEL_DIAMETER = 2.0475f;
 // Tracking wheel distance from the tracking centre, in signed inches.
-constexpr float VERTICAL_WHEEL_OFFSET = 0.392;
-constexpr float HORIZONTAL_WHEEL_OFFSET = 3.587;
+constexpr float VERTICAL_WHEEL_OFFSET = 0.0300;
+constexpr float HORIZONTAL_WHEEL_OFFSET = -1.9350;
 // Sensor turns per tracking wheel revolution.
 constexpr float VERTICAL_TRACKING_RATIO = 1;
 constexpr float HORIZONTAL_TRACKING_RATIO = 1;
-CalibratedRotation verticalRotation(1, VERTICAL_WHEEL_DIAMETER, VERTICAL_TRACKING_RATIO);
-CalibratedRotation horizontalRotation(-20, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_TRACKING_RATIO);
+CalibratedRotation verticalRotation(9, VERTICAL_WHEEL_DIAMETER, VERTICAL_TRACKING_RATIO);
+CalibratedRotation horizontalRotation(10, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_TRACKING_RATIO);
 lemlib::TrackingWheel verticalTracking(&verticalRotation, VERTICAL_WHEEL_DIAMETER, VERTICAL_WHEEL_OFFSET,
                                       VERTICAL_TRACKING_RATIO);
 lemlib::TrackingWheel horizontalTracking(&horizontalRotation, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_WHEEL_OFFSET,
                                         HORIZONTAL_TRACKING_RATIO);
 
-// The autonomous front is opposite the manual drive orientation. Swap sides
-// and reverse their powers so translation flips while a turn keeps its sign.
-static std::vector<std::int8_t> reversedPorts(const pros::MotorGroup& group) {
+// How LemLib's drive (chassisLeft / chassisRight) maps onto the drive motors. Each switch flips
+// one axis only; set them from what the robot does in the PID tuner (or its drive check):
+//   AUTON_FLIP_FORWARD  a lateral test drives the wrong way and never stops (LemLib's "forward"
+//                       moves the robot backwards as the vertical tracking wheel sees it)
+//   AUTON_FLIP_TURN     a turn runs away from its target and shudders at the opposite heading
+//                       (LemLib's clockwise turns the robot counter-clockwise)
+// Driver control drives left_motor_group / right_motor_group directly and is not affected.
+// (The old robot was FORWARD = true, TURN = false.)
+constexpr bool AUTON_FLIP_FORWARD = false;
+constexpr bool AUTON_FLIP_TURN = true;
+// Reversing both sides flips forward AND turn; swapping the sides flips the turn alone.
+constexpr bool CHASSIS_REVERSE = AUTON_FLIP_FORWARD;
+constexpr bool CHASSIS_SWAP = AUTON_FLIP_FORWARD != AUTON_FLIP_TURN;
+static std::vector<std::int8_t> chassisPorts(const pros::MotorGroup& group) {
     auto ports = group.get_port_all();
-    for (auto& port : ports) port = -port;
+    if (CHASSIS_REVERSE)
+        for (auto& port : ports) port = -port;
     return ports;
 }
-pros::MotorGroup chassisLeft(reversedPorts(right_motor_group), pros::MotorGears::green);
-pros::MotorGroup chassisRight(reversedPorts(left_motor_group), pros::MotorGears::green);
+pros::MotorGroup chassisLeft(chassisPorts(CHASSIS_SWAP ? right_motor_group : left_motor_group), pros::MotorGears::green);
+pros::MotorGroup chassisRight(chassisPorts(CHASSIS_SWAP ? left_motor_group : right_motor_group), pros::MotorGears::green);
 lemlib::Drivetrain drivetrain(&chassisLeft, &chassisRight, TRACK_WIDTH, lemlib::Omniwheel::NEW_325, DRIVE_RPM, 2);
 lemlib::OdomSensors sensors(&verticalTracking, nullptr, &horizontalTracking, nullptr, &imu);
-lemlib::ControllerSettings lateral_controller(40, 0, 313, 3, 1, 100, 3, 500, 20);
-lemlib::ControllerSettings angular_controller(9.5, 0.001, 90, 0, 1, 100, 3, 500, 0);
+// Starting gains for the new robot (the ones last tuned on its ports); retune with the PID tuner.
+lemlib::ControllerSettings lateral_controller(10, 0, 0, 3, 1, 100, 3, 500, 20);
+lemlib::ControllerSettings angular_controller(6, 0.001, 35, 0, 1, 100, 3, 500, 127);
 lemlib::ExpoDriveCurve throttle_curve(3, 10, 1.019);
 lemlib::ExpoDriveCurve steer_curve(3, 10, 1.019);
 

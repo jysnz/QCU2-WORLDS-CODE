@@ -29,9 +29,9 @@ extern pros::adi::DigitalIn lift_limit_switch;     // bottom of lift travel
 // get_rotation(), so the correction reaches odometry without patching LemLib.
 class ScaledImu : public pros::Imu {
   double scale;
-  // Readings are median filtered (5 samples) then averaged (3 medians). Heading is derived from
+  // Readings are median filtered then averaged (window sizes in sensor_filter.hpp). Heading is derived from
   // the filtered rotation, so it never averages across the 359 -> 0 wrap.
-  mutable MedianAverageFilter<5, 3> filter;
+  mutable MedianAverageFilter<> filter;
 
 public:
   ScaledImu(std::uint8_t port, double scale) : pros::Imu(port), scale(scale) {}

@@ -195,6 +195,23 @@ void with_reset() {
 }
 // END planner: with_reset
 
+// BEGIN planner: auto_15  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void auto_15() {
+    chassis.setPose(-0.30, -64.00, 0.00);  // start pose
+    chassis.moveToPoint(0.30, -24.20, 2600, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 1: moveToPoint (0.3, -24.2) 2600ms
+    while (chassis.isInMotion()) pros::delay(10);  // 2: waitUntilDone
+    chassis.turnToHeading(86.41, 1800, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 3: turnToHeading hdg 86.4 1800ms
+    while (chassis.isInMotion()) pros::delay(10);  // 4: waitUntilDone
+    chassis.moveToPoint(24.20, -22.70, 2050, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 5: moveToPoint (24.2, -22.7) 2050ms
+    while (chassis.isInMotion()) pros::delay(10);  // 6: waitUntilDone
+    chassis.turnToHeading(136.76, 1650, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 7: turnToHeading hdg 136.8 1650ms
+    while (chassis.isInMotion()) pros::delay(10);  // 8: waitUntilDone
+    chassis.moveToPoint(47.80, -47.80, 2400, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 9: moveToPoint (47.8, -47.8) 2400ms
+    while (chassis.isInMotion()) pros::delay(10);  // 10: waitUntilDone
+}
+// END planner: auto_15
+
 // Runs the routine picked on the brain screen (AUTONS). The list is in src/auton_select.cpp.
 void runAutonomous() {
     autonSelect::run();

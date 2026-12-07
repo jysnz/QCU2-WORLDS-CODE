@@ -33,7 +33,7 @@ void distanceDiagControl();
 // many VL53L0X are connected (1 to 3; set it to the sketch's SENSOR_COUNT).
 constexpr int DISTANCE_PORT = 2;
 constexpr int DISTANCE_BAUD = 115200;
-constexpr int DISTANCE_SENSOR_COUNT = 1;
+constexpr int DISTANCE_SENSOR_COUNT = 2;
 
 // The offset every sensor starts with (mm): a raw reading of 60 counts as 0.
 constexpr int DISTANCE_DEFAULT_OFFSET_MM = -60;

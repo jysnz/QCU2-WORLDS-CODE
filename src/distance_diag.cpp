@@ -9,6 +9,7 @@
 #include "driver_menu.hpp"
 #include "functions.hpp"
 #include "motors.hpp"
+#include "pros/device.h"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
 #include "pros/serial.hpp"
@@ -370,6 +371,17 @@ void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note
 // ─── Public API ──────────────────────────────────────────────────────────────
 void distanceStartReader() {
     if (readerStarted) return;
+    // The reader turns DISTANCE_PORT into a serial port, and keeps doing so every RESETUP_MS while
+    // nothing arrives. If a real V5 device (a motor, a sensor) is plugged in there instead, that
+    // would knock it out every second -- so leave such a port alone. (The ESP32 link reads as no
+    // device, or as serial once set up.)
+    const auto plugged = pros::c::get_plugged_type(DISTANCE_PORT);
+    if (plugged != pros::c::E_DEVICE_NONE && plugged != pros::c::E_DEVICE_SERIAL &&
+        plugged != pros::c::E_DEVICE_UNDEFINED) {
+        std::printf("distance link: smart port %d has a V5 device (type %d) -- not using it for serial\n",
+                    DISTANCE_PORT, (int)plugged);
+        return;
+    }
     readerStarted = true;
     loadOffsets();
     static pros::Task reader(readerTask, nullptr, "distance link");

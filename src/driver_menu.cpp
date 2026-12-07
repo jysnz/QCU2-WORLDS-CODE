@@ -131,6 +131,7 @@ static bool parsePidLine(const char *rest) {
     else if (sscanf(rest, "TEST %d %d", &c.mode, &c.index) == 2) c.kind = RemotePidCommand::TEST;
     else if (sscanf(rest, "SWEEP %d", &c.mode) == 1) c.kind = RemotePidCommand::SWEEP;
     else if (strncmp(rest, "CAL", 3) == 0) c.kind = RemotePidCommand::CAL;
+    else if (strncmp(rest, "CHECK", 5) == 0) c.kind = RemotePidCommand::CHECK;
     else return false;
     linkMtx.take();
     if (remotePidCmds.size() < 32) remotePidCmds.push_back(c);

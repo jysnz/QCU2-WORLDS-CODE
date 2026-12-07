@@ -89,9 +89,11 @@
 #include "pros/screen.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <vector>
 
 bool pidTunerActive = false;
 
@@ -163,6 +165,41 @@ float wrap180(float deg) {
   while (deg < -180.0f)
     deg += 360.0f;
   return deg;
+}
+
+// A motion's first moments must go toward its target. Going the other way is positive feedback
+// (see the drive check): a turn would shudder at the heading opposite its target, a drive would
+// keep going and never stop. Stop it instead, and say which switch in main.cpp to flip.
+static bool wentWrongWay(bool angular, float initialError, float startVal, float actual, uint32_t t) {
+  if (angular) {
+    if (t > 600 || std::abs(initialError) < 5 || std::abs(initialError) > 170)
+      return false;
+  } else if (t > 800 || std::abs(initialError) < 2) {
+    return false;
+  }
+  const float moved = angular ? wrap180(actual - startVal) : actual - startVal;
+  if (std::abs(moved) < (angular ? 8.0f : 2.0f) || (moved > 0) == (initialError > 0))
+    return false;
+  printf("PID|CHECK|BAD this %s went %+.1f %s AWAY from its target in %lu ms -- stopped it. "
+         "Flip %s in main.cpp (or run the drive check).\n",
+         angular ? "turn" : "drive", moved, angular ? "deg" : "in", (unsigned long)t,
+         angular ? "AUTON_FLIP_TURN" : "AUTON_FLIP_FORWARD");
+  return true;
+}
+
+// After a lateral test: how straight it went, as odometry saw it (the run starts at x 0, heading 0
+// and drives along y). Compared with what the robot really did, this tells a robot that curves
+// apart from odometry that only thinks it curved.
+static void reportStraightness(const char *label) {
+  const lemlib::Pose p = chassis.getPose();
+  const float heading = wrap180(p.theta);
+  const bool straight = std::abs(p.x) <= 1.5f && std::abs(heading) <= 4.0f;
+  printf("PID|CHECK|%s %s ended %+.1f in sideways (x), heading %+.1f deg%s\n", straight ? "OK" : "BAD",
+         label, p.x, heading,
+         straight ? ""
+                  : " -- not straight. If the robot REALLY curved like that: a weak side or soft heading "
+                    "gains (run the drive check). If it went straight but this says it didn't, or the "
+                    "other way round: odometry is wrong (run the drive check)");
 }
 
 // ─── Test specs & results ────────────────────────────────────────────────────
@@ -575,6 +612,10 @@ static TestResult runTest(bool angular, const TestSpec &spec) {
       initialError = error;
       first = false;
     }
+    if (!cancelled && wentWrongWay(angular, initialError, startVal, actual, t)) {
+      chassis.cancelMotion();
+      cancelled = true;
+    }
     // Overshoot: worst error after the trace first crosses the target.
     if (!crossedTarget && initialError != 0 &&
         (error == 0 || (error > 0) != (initialError > 0)))
@@ -617,7 +658,10 @@ static TestResult runTest(bool angular, const TestSpec &spec) {
   // (sweep) can't reconstruct the PID object while this one is still
   // wrapping up.
   chassis.waitUntilDone();
-  if (!angular) brakeAndMeasureDrive(target, startVal, res);
+  if (!angular) {
+      brakeAndMeasureDrive(target, startVal, res);
+      reportStraightness(spec.label);
+    }
   res.durationMs = (int)(pros::millis() - start);
 
   lastLabel = spec.label;
@@ -755,6 +799,10 @@ static void runSweep(bool angular) {
       float actual = angular ? pose.theta : pose.y;
       float error = angular ? wrap180(target - actual) : (target - actual);
       uint32_t t = pros::millis() - start;
+      if (!cancelled && wentWrongWay(angular, initialError, startVal, actual, t)) {
+        chassis.cancelMotion();
+        cancelled = true;
+      }
 
       if (!crossedTarget && initialError != 0 &&
           (error == 0 || (error > 0) != (initialError > 0)))
@@ -797,7 +845,10 @@ static void runSweep(bool angular) {
     // chassis released) before the next leg reconstructs the PID via
     // applyGains() -- otherwise the next leg can corrupt this one mid-flight.
     chassis.waitUntilDone();
-    if (!angular) brakeAndMeasureDrive(target, startVal, res);
+    if (!angular) {
+      brakeAndMeasureDrive(target, startVal, res);
+      reportStraightness(spec.label);
+    }
     res.durationMs = (int)(pros::millis() - start);
 
     lastLabel = spec.label;
@@ -826,6 +877,249 @@ static void runSweep(bool angular) {
   printf("PID|DONE|%d\n", cancelled ? 1 : 0);
   controller.rumble("---");
   runBusy = false;
+  sendTunerState(true);
+}
+
+// ─── Drive direction check ───────────────────────────────────────────────────
+// A turn that runs AWAY from its target and then shudders at the heading opposite it (overshoot
+// ~180 deg, settle "never", on every leg whatever the gains) is positive feedback: something in
+// the turn loop has the wrong sign. This finds which, with two short low-power pulses through
+// LemLib's own drive objects (chassisLeft / chassisRight):
+//   1. forward    both sides +          -- LemLib's "forward"
+//   2. clockwise  left +, right -       -- what LemLib does to raise the heading
+// and reports what every drive motor, the IMU, LemLib's pose and the tracking wheels saw.
+// Prints "PID|CHECK|<OK|BAD|INFO> <text>" lines for tools/pid_tuner.py. The robot moves a few
+// inches and turns a little: give it room.
+extern lemlib::TrackingWheel verticalTracking;
+extern lemlib::TrackingWheel horizontalTracking;
+
+namespace {
+constexpr int kCheckPower = 40;   // of 127
+constexpr int kCheckPulseMs = 300;
+constexpr int kCheckCoastMs = 600; // after the pulse: the move is measured once the robot has stopped
+constexpr double kMovingRpm = 5;
+
+int checkProblems = 0;
+
+void checkLine(const char *level, const char *fmt, ...) {
+  char text[200];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(text, sizeof(text), fmt, args);
+  va_end(args);
+  if (std::strcmp(level, "BAD") == 0)
+    checkProblems++;
+  printf("PID|CHECK|%s %s\n", level, text);
+}
+
+struct PulseReading {
+  double imu = 0, poseTheta = 0, poseX = 0, poseY = 0, vertical = 0, horizontal = 0;
+  // rpm while the pulse was under way, each motor in left_motor_group / right_motor_group's
+  // own configured direction (the driver groups: the same motors LemLib drives)
+  std::vector<double> leftVel, rightVel;
+  bool stopped = false;
+};
+
+PulseReading drivePulse(int left, int right) {
+  PulseReading r;
+  const double imu0 = imu.get_rotation();
+  const lemlib::Pose p0 = chassis.getPose();
+  const double v0 = verticalTracking.getDistanceTraveled();
+  const double h0 = horizontalTracking.getDistanceTraveled();
+  chassisLeft.move(left);
+  chassisRight.move(right);
+  for (int t = 0; t < kCheckPulseMs; t += 10) {
+    if (remoteStopRequested()) {
+      r.stopped = true;
+      break;
+    }
+    if (t == kCheckPulseMs - 100) { // up to speed by now
+      r.leftVel = left_motor_group.get_actual_velocity_all();
+      r.rightVel = right_motor_group.get_actual_velocity_all();
+    }
+    pros::delay(10);
+  }
+  if (r.leftVel.empty()) {
+    r.leftVel = left_motor_group.get_actual_velocity_all();
+    r.rightVel = right_motor_group.get_actual_velocity_all();
+  }
+  chassisLeft.brake();
+  chassisRight.brake();
+  pros::delay(kCheckCoastMs);
+  const lemlib::Pose p1 = chassis.getPose();
+  r.imu = imu.get_rotation() - imu0;
+  r.poseTheta = wrap180(p1.theta - p0.theta);
+  r.poseX = p1.x - p0.x;
+  r.poseY = p1.y - p0.y;
+  r.vertical = verticalTracking.getDistanceTraveled() - v0;
+  r.horizontal = horizontalTracking.getDistanceTraveled() - h0;
+  return r;
+}
+
+// The motors on one side are geared together, so they all turn the same way. Each one reports
+// its velocity in its own configured direction, so a motor whose port sign is wrong reads the
+// opposite sign to the rest of its side -- it is fighting them.
+void checkSideMotors(const char *side, const pros::MotorGroup &group, const std::vector<double> &vel) {
+  const auto ports = group.get_port_all();
+  int pos = 0, neg = 0;
+  double fastest = 0;
+  for (double v : vel) {
+    if (v > kMovingRpm) pos++;
+    else if (v < -kMovingRpm) neg++;
+    fastest = std::max(fastest, std::abs(v));
+  }
+  if (pos + neg == 0) {
+    checkLine("BAD", "%s drive: no motor turned during the pulse (unplugged, or the wrong ports?)", side);
+    return;
+  }
+  const bool forwardIsPositive = pos >= neg;
+  char against[64] = "", still[64] = "";
+  for (size_t i = 0; i < vel.size() && i < ports.size(); i++) {
+    char port[8];
+    snprintf(port, sizeof(port), "%s%d", (against[0] || still[0]) ? " " : "", ports[i]);
+    if (std::abs(vel[i]) <= kMovingRpm) {
+      if (fastest > 6 * kMovingRpm) std::strncat(still, port, sizeof(still) - std::strlen(still) - 1);
+    } else if ((vel[i] > 0) != forwardIsPositive) {
+      std::strncat(against, port, sizeof(against) - std::strlen(against) - 1);
+    }
+  }
+  if (against[0])
+    checkLine("BAD", "%s drive: motor(s) %s turn AGAINST the rest of the side -- flip the sign of "
+                     "those ports in main.cpp", side, against);
+  if (still[0])
+    checkLine("BAD", "%s drive: motor(s) %s did not turn (unplugged, or on another port?)", side, still);
+  if (!against[0] && !still[0])
+    checkLine("OK", "%s drive: all %d motors turn together", side, (int)vel.size());
+}
+
+double meanAbs(const std::vector<double> &v) {
+  double sum = 0;
+  for (double x : v) sum += std::abs(x);
+  return v.empty() ? 0 : sum / v.size();
+}
+} // namespace
+
+static void runDriveCheck() {
+  runBusy = true;
+  remoteStopRequested(); // drop a stale STOP
+  sendTunerState(true);
+  chassis.cancelAllMotions();
+  zeroPoseForRun();
+  checkProblems = 0;
+  printf("PID|CHECK|BEGIN\n");
+
+  if (!std::isfinite(imu.get_rotation()))
+    checkLine("BAD", "the IMU (port %d) reads no number: unplugged, wrong port, or still calibrating",
+              imu.get_port());
+
+  // 1. LemLib's forward
+  const PulseReading fwd = drivePulse(kCheckPower, kCheckPower);
+  if (!fwd.stopped) {
+    checkLine("INFO", "FORWARD pulse: vertical wheel %+.2f in, pose y %+.2f in, IMU %+.1f deg",
+              fwd.vertical, fwd.poseY, fwd.imu);
+    checkSideMotors("LEFT (left_motor_group)", left_motor_group, fwd.leftVel);
+    checkSideMotors("RIGHT (right_motor_group)", right_motor_group, fwd.rightVel);
+    const double leftRpm = meanAbs(fwd.leftVel), rightRpm = meanAbs(fwd.rightVel);
+    const double slower = std::min(leftRpm, rightRpm), faster = std::max(leftRpm, rightRpm);
+    if (faster > kMovingRpm && slower < 0.85 * faster)
+      checkLine("BAD", "the %s side runs %.0f%% slower than the other (%.0f vs %.0f rpm) on the same "
+                       "power: a motor fighting or unplugged, a rubbing wheel, or a tight gear -- the "
+                       "robot curves toward that side",
+                leftRpm < rightRpm ? "LEFT (left_motor_group)" : "RIGHT (right_motor_group)",
+                100 * (1 - slower / faster), leftRpm, rightRpm);
+    else
+      checkLine("OK", "both sides run at the same speed (%.0f / %.0f rpm)", leftRpm, rightRpm);
+    if (std::abs(fwd.imu) > 10)
+      checkLine("BAD", "driving forward turned the robot %+.0f deg: one side drives backwards or is "
+                       "much weaker (see the motor lines above)", fwd.imu);
+    else if (std::abs(fwd.imu) > 3)
+      checkLine("BAD", "driving forward turned the robot %+.1f deg in a few inches: it pulls to the "
+                       "%s", fwd.imu, fwd.imu > 0 ? "right" : "left");
+    else
+      checkLine("OK", "driving forward keeps the heading (%+.1f deg)", fwd.imu);
+    if (std::abs(fwd.poseX) > 0.5 && std::abs(fwd.poseX) > 0.25 * std::abs(fwd.poseY))
+      checkLine("BAD", "odometry says the robot moved %+.2f in SIDEWAYS while driving forward %+.2f in: "
+                       "the horizontal tracking wheel is not square to the robot, or it slips",
+                fwd.poseX, fwd.poseY);
+    if (fwd.vertical < -0.3)
+      checkLine("BAD", "the vertical tracking wheel counts BACKWARDS when LemLib drives forward "
+                       "(%+.2f in), so drives never stop. If the robot just moved toward the end you "
+                       "want as the front, flip the sign of verticalRotation's port in main.cpp; "
+                       "if it moved toward the back, flip AUTON_FLIP_FORWARD", fwd.vertical);
+    else if (std::abs(fwd.vertical) <= 0.3)
+      checkLine("BAD", "the vertical tracking wheel barely moved (%+.2f in): on the floor? right port?",
+                fwd.vertical);
+    else
+      checkLine("OK", "the vertical tracking wheel counts forward");
+    checkLine("INFO", "LemLib's FRONT is the end the robot just moved toward -- plans treat that end "
+                      "as the front");
+  }
+
+  // 2. LemLib's clockwise (what turnToHeading does to raise the heading)
+  const PulseReading cw = fwd.stopped ? PulseReading{} : drivePulse(kCheckPower, -kCheckPower);
+  if (!fwd.stopped && !cw.stopped) {
+    checkLine("INFO", "CLOCKWISE pulse: IMU %+.1f deg, LemLib heading %+.1f deg", cw.imu, cw.poseTheta);
+    if (!std::isfinite(cw.imu) || std::abs(cw.imu) < 3) {
+      checkLine("BAD", "the IMU hardly moved (%+.1f deg) while the drive turned", cw.imu);
+    } else {
+      if (cw.imu < 0)
+        checkLine("BAD", "LemLib's CLOCKWISE command turned the robot COUNTER-clockwise: every turn "
+                         "runs away from its target and shudders at the opposite heading. Flip "
+                         "AUTON_FLIP_TURN in main.cpp");
+      else
+        checkLine("OK", "LemLib's clockwise command turns the robot clockwise");
+      const bool follows = (cw.poseTheta > 0) == (cw.imu > 0) &&
+                           std::abs(cw.poseTheta - cw.imu) <= 0.25 * std::abs(cw.imu) + 2;
+      if (follows)
+        checkLine("OK", "LemLib's heading follows the IMU");
+      else
+        checkLine("BAD", "LemLib's heading (%+.1f) does NOT follow the IMU (%+.1f): LemLib dropped the "
+                         "IMU at calibration (the controller rumbles --- when it does) and guesses the "
+                         "heading from the wheels. Check the IMU cable / port %d, then Calibrate again",
+                  cw.poseTheta, cw.imu, imu.get_port());
+      // A turn on the spot must leave LemLib's x / y where they were. Each tracking wheel rolls
+      // offset * turn (radians) during it; LemLib takes that back out using the offsets in
+      // main.cpp, so wrong offsets show up as the robot "moving" while it only turned.
+      const double turnRad = cw.imu * 3.14159265358979 / 180.0;
+      const double drift = std::hypot(cw.poseX, cw.poseY);
+      const double vMeasured = -cw.vertical / turnRad, hMeasured = -cw.horizontal / turnRad;
+      const double vSet = verticalTracking.getOffset(), hSet = horizontalTracking.getOffset();
+      checkLine("INFO", "turn on the spot: odometry moved %.2f in; tracking wheel offsets measured "
+                        "V %+.2f H %+.2f, main.cpp has V %+.2f H %+.2f",
+                drift, vMeasured, hMeasured, vSet, hSet);
+      const bool vOff = std::abs(vMeasured - vSet) > 0.75, hOff = std::abs(hMeasured - hSet) > 0.75;
+      if (drift > 1.0 + 0.02 * std::abs(cw.imu) || vOff || hOff) {
+        char fix[112] = "";
+        if (vOff)
+          snprintf(fix, sizeof(fix), " VERTICAL_WHEEL_OFFSET = %.2f", vMeasured);
+        if (hOff)
+          snprintf(fix + std::strlen(fix), sizeof(fix) - std::strlen(fix), "%s HORIZONTAL_WHEEL_OFFSET = %.2f",
+                   vOff ? "," : "", hMeasured);
+        checkLine("BAD", "the tracking wheel offsets do not match this robot, so odometry slides the "
+                         "robot sideways whenever it turns, and drives then steer after a position "
+                         "that is wrong. Set%s in main.cpp (SPIN CAL in Odometry Setup measures them "
+                         "more exactly)", fix[0] ? fix : " the offsets from SPIN CAL");
+      } else {
+        checkLine("OK", "odometry stays put during a turn on the spot");
+      }
+    }
+  }
+
+  if (fwd.stopped || cw.stopped)
+    checkLine("INFO", "stopped");
+  else if (checkProblems)
+    printf("PID|CHECK|BAD %d problem(s) found\n", checkProblems);
+  else
+    printf("PID|CHECK|OK no problems found\n");
+  printf("PID|CHECK|END\n");
+  zeroPoseForRun();
+  controller.rumble(checkProblems ? "---" : "-");
+  runBusy = false;
+  drawTunerUI();
+  pros::screen::set_pen(checkProblems ? ui::RED : ui::GREEN);
+  pros::screen::print(pros::E_TEXT_SMALL, 10, 222, checkProblems ? "DRIVE CHECK: %d problem(s) -- see the laptop"
+                                                                 : "DRIVE CHECK: OK",
+                      checkProblems);
   sendTunerState(true);
 }
 
@@ -917,6 +1211,11 @@ static bool applyRemotePidCommand(const RemotePidCommand &c, bool allowRuns) {
     if (!allowRuns)
       return false;
     calibrateForTuning();
+    return false;
+  case RemotePidCommand::CHECK:
+    if (!allowRuns)
+      return false;
+    runDriveCheck();
     return false;
   case RemotePidCommand::AUTO_START:
   case RemotePidCommand::AUTO_MODE:
@@ -1042,7 +1341,7 @@ void pidTunerControl() {
       RemotePidCommand cmd;
       if (takeRemotePidCommand(cmd)) {
         bool isRun = cmd.kind == RemotePidCommand::TEST || cmd.kind == RemotePidCommand::SWEEP ||
-                     cmd.kind == RemotePidCommand::CAL;
+                     cmd.kind == RemotePidCommand::CAL || cmd.kind == RemotePidCommand::CHECK;
         dirty |= applyRemotePidCommand(cmd, true);
         ran = isRun;
       }

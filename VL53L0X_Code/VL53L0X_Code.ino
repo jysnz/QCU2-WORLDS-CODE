@@ -16,11 +16,14 @@
 // filtered and raw value, tells you whether the sensor is working, and calibrates an offset.
 //
 // Wiring
-//   VL53L0X   VIN -> 3V3   GND -> GND   SDA -> GPIO21   SCL -> GPIO22
+//   VL53L0X   VIN -> 3V3   GND -> GND   SDA -> GPIO21   SCL -> GPIO22   (every sensor shares these)
+//             sensor 0 (the claw): XSHUT -> GPIO26      sensor 1: XSHUT -> GPIO32
 //   RS-485    DI  -> GPIO17 (TX)   RO -> GPIO16 (RX)   RE + DE -> GPIO4 (tied together)
 //   RS-485 A / B go to the V5 smart port's RS-485 pair; ground is shared.
-//   With SENSOR_COUNT 2 or 3 every extra VL53L0X also needs its XSHUT pin wired (XSHUT_PINS below),
-//   because they all power up at the same I2C address. With one sensor, XSHUT is not needed.
+//   Every VL53L0X powers up at the same I2C address (0x29), so with SENSOR_COUNT 2 or 3 the sketch holds
+//   all but one off through XSHUT while it gives each its own address. At most ONE sensor may be without a
+//   working XSHUT wire (the sketch finds it and starts it first); if two are, neither works. With one sensor,
+//   XSHUT is not needed.
 //
 // Library: "Adafruit VL53L0X" (Arduino Library Manager).  Board: any ESP32 dev board.
 //
@@ -34,16 +37,18 @@
 #include "SensorFilters.h"
 
 // --- Settings you may want to change ----------------------------------------
-constexpr int SENSOR_COUNT = 1;  // how many VL53L0X are connected (1 to 3)
+constexpr int SENSOR_COUNT = 2;  // how many VL53L0X are connected (1 to 3)
 
 constexpr int SDA_PIN = 21;
 constexpr int SCL_PIN = 22;
 constexpr int RS485_RX = 16;    // RO
 constexpr int RS485_TX = 17;    // DI
 constexpr int RS485_DE_RE = 4;  // HIGH = transmit, LOW = receive
-constexpr int XSHUT_PINS[3] = {26, 25, 27};  // XSHUT pin of sensor 0, 1, 2. Sensor 0 is on GPIO26 here (debi used 25 / 26 / 27)
+constexpr int XSHUT_PINS[3] = {26, 32, 27};  // XSHUT pin of sensor 0, 1, 2. Sensor 0 is on GPIO26, sensor 1 on GPIO32
 constexpr bool DRIVE_XSHUT_HIGH_FOR_ONE_SENSOR = true;  // see setup(): keeps a single sensor out of reset
 constexpr uint8_t I2C_ADDRS[3] = {0x30, 0x31, 0x32};   // only used when SENSOR_COUNT > 1
+constexpr uint8_t DEFAULT_ADDR = 0x29;  // where every VL53L0X starts
+constexpr uint8_t PARK_ADDR = 0x3F;     // where a sensor that ignores its XSHUT waits while the others are checked
 
 constexpr uint32_t BAUD = 115200;      // must match DISTANCE_BAUD in distance_diag.hpp on the brain
 constexpr uint32_t FRAME_MS = 20;      // time between frames sent to the brain
@@ -60,7 +65,6 @@ constexpr int MAX_VALID_MM = 1300;             // the VL53L0X reads to about 1.2
 
 // 0..2 = print raw / median / kalman of that sensor for the Serial Plotter, -1 = print the frames instead.
 constexpr int PLOT_SENSOR = -1;
-constexpr int CONSOLE_SENSOR = 0;  // the one sensor the USB Serial Monitor prints (0, 1 or 2)
 
 // Filter tuning lives in KalmanConfig (SensorFilters.h). The ones to touch first:
 //   accelSigma   higher follows a moving target faster but passes more noise, lower is smoother
@@ -105,9 +109,19 @@ void sendFrame() {
   Serial2.flush();  // wait until the last bit has left before releasing the bus
   digitalWrite(RS485_DE_RE, LOW);
 
-  // The USB console shows one sensor only (CONSOLE_SENSOR); the RS-485 frame above keeps all three slots.
-  // XSHUT: 1 = the XSHUT pin was detected (one sensor, see findXshutPin), 0 = it was not
-  if (PLOT_SENSOR < 0) Serial.printf("D:%d R:%d XSHUT:%d\n", d[CONSOLE_SENSOR], r[CONSOLE_SENSOR], xshutPin >= 0 ? 1 : 0);
+  // The USB console: one line per frame. One sensor: "D:73 R:74 XSHUT:1" (XSHUT: 1 = its XSHUT pin was
+  // detected, see findXshutPin). Several: every sensor, "D:73,120 R:74,121".
+  if (PLOT_SENSOR < 0) {
+    if (SENSOR_COUNT == 1) {
+      Serial.printf("D:%d R:%d XSHUT:%d\n", d[0], r[0], xshutPin >= 0 ? 1 : 0);
+    } else {
+      Serial.print("D:");
+      for (int i = 0; i < SENSOR_COUNT; i++) Serial.printf("%s%d", i ? "," : "", d[i]);
+      Serial.print(" R:");
+      for (int i = 0; i < SENSOR_COUNT; i++) Serial.printf("%s%d", i ? "," : "", r[i]);
+      Serial.print("\n");
+    }
+  }
 }
 
 // --- Diagnostics (USB Serial Monitor only; every line starts with "#", so it is not mistaken for a frame) --
@@ -288,6 +302,82 @@ bool beginSensor(int i) {
   return true;
 }
 
+// --- Several sensors: one that ignores its XSHUT -----------------------------
+// With several sensors, all but one are held off through XSHUT while that one is moved off 0x29. A sensor whose
+// XSHUT is not connected (or goes to another pin) cannot be held off: it is always on, and it stays at 0x29
+// next to the sensor being started, so both fail. It also keeps running across an ESP32 restart (an upload,
+// opening the Serial Monitor), still at the address it was given before, where begin() never looks.
+// One such sensor still works if it is found and started before the others are woken: that is done here.
+
+bool writeReg(uint8_t addr, uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+
+// Gives the VL53L0X at `from` the address `to` (register 0x8A). True when it answers there.
+bool moveSensor(uint8_t from, uint8_t to) {
+  if (!writeReg(from, 0x8A, to & 0x7F)) return false;
+  delay(2);
+  return i2cAnswers(to);
+}
+
+// Software reset (register 0xBF), which stops a sensor left ranging by an earlier run, then moves it to
+// PARK_ADDR. The reset may or may not put it back on 0x29, so it is looked for in both places.
+bool resetAndPark(uint8_t at) {
+  if (readModelId(at) != 0xEE) return false;
+  writeReg(at, 0xBF, 0x00);
+  delay(2);
+  writeReg(at, 0xBF, 0x01);
+  uint8_t now = 0;
+  for (int t = 0; t < 20 && !now; t++) {  // it boots in about 1.2 ms
+    delay(1);
+    if (readModelId(at) == 0xEE) now = at;
+    else if (at != DEFAULT_ADDR && readModelId(DEFAULT_ADDR) == 0xEE) now = DEFAULT_ADDR;
+  }
+  if (!now) return false;
+  return now == PARK_ADDR || moveSensor(now, PARK_ADDR);
+}
+
+// Every sensor that is not running is held in reset when this is called. Anything that still answers at
+// 0x29, at the address of a sensor that is not running, or at PARK_ADDR ignores its XSHUT. It is parked, the
+// others are woken one at a time to see which XSHUT wakes nothing (that sensor is the one that is always on),
+// and it is started as that sensor.
+void startAlwaysOnSensor() {
+  uint8_t at = 0;
+  if (i2cAnswers(DEFAULT_ADDR)) at = DEFAULT_ADDR;
+  for (int i = 0; i < SENSOR_COUNT && !at; i++)
+    if (!sensorOk[i] && i2cAnswers(I2C_ADDRS[i])) at = I2C_ADDRS[i];
+  if (!at && i2cAnswers(PARK_ADDR)) at = PARK_ADDR;
+  if (!at) return;  // every sensor that is not running is held off by its XSHUT: the usual case
+
+  if (!resetAndPark(at)) {
+    if (beginDebug) Serial.printf("# 0x%02X answers with every XSHUT low, but it does not act like a VL53L0X.\n", at);
+    return;
+  }
+  int who = -1;
+  for (int i = 0; i < SENSOR_COUNT; i++) {
+    if (sensorOk[i]) continue;
+    digitalWrite(XSHUT_PINS[i], HIGH);
+    delay(10);
+    bool woke = i2cAnswers(DEFAULT_ADDR);
+    digitalWrite(XSHUT_PINS[i], LOW);
+    delay(10);
+    if (beginDebug) Serial.printf("# XSHUT check: GPIO%d high -> %s\n", XSHUT_PINS[i], woke ? "a sensor wakes (wired)" : "nothing wakes");
+    if (!woke && who < 0) who = i;
+  }
+  if (who < 0) {
+    if (beginDebug) Serial.println("# A VL53L0X ignores XSHUT, but every sensor's XSHUT works: it is an extra one. Left parked.");
+    return;
+  }
+  if (i2cAnswers(DEFAULT_ADDR) || !moveSensor(PARK_ADDR, DEFAULT_ADDR)) return;
+  sensorOk[who] = beginSensor(who);
+  if (sensorOk[who])
+    Serial.printf("# sensor %d started at 0x%02X. Its XSHUT is NOT on GPIO%d (it is always on); that works as long as it "
+                  "is the only sensor like this.\n", who, I2C_ADDRS[who], XSHUT_PINS[who]);
+}
+
 // Brings up the sensors that are not running yet. With several sensors they are held in reset first and
 // woken one at a time, each moved to its own address.
 void startSensors() {
@@ -315,12 +405,29 @@ void startSensors() {
   for (int i = 0; i < SENSOR_COUNT; i++)
     if (!sensorOk[i]) digitalWrite(XSHUT_PINS[i], LOW);
   delay(10);
+  startAlwaysOnSensor();
   for (int i = 0; i < SENSOR_COUNT; i++) {
     if (sensorOk[i]) continue;
+    // Waking sensor i while something else sits at 0x29 would put two chips on one address and break both.
+    if (i2cAnswers(DEFAULT_ADDR)) {
+      if (beginDebug)
+        Serial.printf("# sensor %d not started: a sensor at 0x29 ignores XSHUT and could not be started first. If two "
+                      "sensors have no working XSHUT wire, neither works: sensor 0's XSHUT goes to GPIO%d, sensor 1's to "
+                      "GPIO%d.\n", i, XSHUT_PINS[0], XSHUT_PINS[1]);
+      return;
+    }
     digitalWrite(XSHUT_PINS[i], HIGH);
     delay(10);
+    if (!i2cAnswers(DEFAULT_ADDR)) {
+      if (beginDebug)
+        Serial.printf("# sensor %d: nothing answers when GPIO%d (its XSHUT) goes high. Check that sensor's VIN, GND, "
+                      "SDA, SCL, and that its XSHUT goes to GPIO%d.\n", i, XSHUT_PINS[i], XSHUT_PINS[i]);
+      digitalWrite(XSHUT_PINS[i], LOW);
+      continue;
+    }
     sensorOk[i] = beginSensor(i);
-    if (!sensorOk[i]) digitalWrite(XSHUT_PINS[i], LOW);  // keep a dead one off the bus
+    if (sensorOk[i]) Serial.printf("# sensor %d started at 0x%02X (XSHUT on GPIO%d)\n", i, I2C_ADDRS[i], XSHUT_PINS[i]);
+    else digitalWrite(XSHUT_PINS[i], LOW);  // keep a dead one off the bus
   }
 }
 
@@ -391,7 +498,8 @@ void loop() {
       if (sensorOk[i] || !missing) continue;
       char list[60];
       i2cList(list, sizeof(list));
-      Serial.printf("# sensor %d: not found (I2C answering at: %s)\n", i, list);
+      if (SENSOR_COUNT > 1) Serial.printf("# sensor %d (XSHUT GPIO%d): not found (I2C answering at: %s)\n", i, XSHUT_PINS[i], list);
+      else Serial.printf("# sensor %d: not found (I2C answering at: %s)\n", i, list);
       if (i2cAnswers(0x29)) printSensorId(0x29);
     }
   }

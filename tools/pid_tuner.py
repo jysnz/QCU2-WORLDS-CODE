@@ -268,6 +268,7 @@ class PidTunerWindow(tk.Toplevel):
         self.onBrainScreen = False
         self.busy = False
         self.run = None                # Run in progress / last finished
+        self.checkLines = []           # [(level, text)] from PID|CHECK: the drive check / wrong-way stops
         self.editing = None            # entry widget being typed in
         self.pendingSet = {}           # (mode, gain) -> (value, sent at)
         self.desired = {}              # (mode, gain) -> [value, last sent at, tries]: re-sent until the brain echoes it
@@ -374,6 +375,12 @@ class PidTunerWindow(tk.Toplevel):
                                 font=("Segoe UI", 9), cursor="hand2")
         self.calBtn.pack(fill="x", pady=(0, 8))
         self.testButtons.append(self.calBtn)
+        self.checkBtn = tk.Button(left, text="Drive direction check  (moves ~3 in + a small turn)",
+                                  command=self.driveCheck, bg="#22222B", fg=WHITE,
+                                  activebackground="#2d2d38", relief="flat",
+                                  font=("Segoe UI", 9), cursor="hand2")
+        self.checkBtn.pack(fill="x", pady=(0, 8))
+        self.testButtons.append(self.checkBtn)
 
         files = tk.Frame(left, bg=BG)
         files.pack(fill="x")
@@ -601,6 +608,14 @@ class PidTunerWindow(tk.Toplevel):
         self.send("PID CAL")
         self.runStatus.config(text="calibrating -- keep the robot still", fg=ORANGE)
 
+    def driveCheck(self):
+        """Two short pulses through LemLib's drive (forward, then clockwise): says which motor,
+        side, tracking wheel or IMU has the wrong sign when turns run away from their target."""
+        if not self.checkCanRun():
+            return
+        self.send("PID CHECK")
+        self.runStatus.config(text="drive check -- the robot moves a little, give it room", fg=ORANGE)
+
     def stop(self):
         self.send("PID STOP")
         if self.busy:
@@ -694,6 +709,20 @@ class PidTunerWindow(tk.Toplevel):
         if len(parts) < 2 or parts[0] != "PID":
             return
         kind = parts[1]
+        if kind == "CHECK":
+            text = "|".join(parts[2:])
+            if text == "BEGIN":
+                self.checkLines = []
+                self.runStatus.config(text="drive check running...", fg=ORANGE)
+            elif text == "END":
+                bad = sum(1 for level, _ in self.checkLines if level == "BAD")
+                self.runStatus.config(text="drive check finished" + (" -- see the problems below" if bad else ""),
+                                      fg=RED if bad else GREEN)
+            else:
+                level, _, rest = text.partition(" ")
+                self.checkLines.append((level, rest))
+            self.showResults()
+            return
         try:
             if kind == "RUN" and len(parts) >= 5:
                 legs = []
@@ -703,6 +732,7 @@ class PidTunerWindow(tk.Toplevel):
                         legs.append({"label": f[0], "level": float(f[1]),
                                      "timeout": int(f[2])})
                 if legs:
+                    self.checkLines = []
                     self.run = Run(parts[2] == "1", legs)
                     self.showResults()
                     self.runStatus.config(text=f"running {'angular' if self.run.angular else 'lateral'}"
@@ -738,7 +768,10 @@ class PidTunerWindow(tk.Toplevel):
     def showResults(self):
         self.results.config(state="normal")
         self.results.delete("1.0", "end")
+        rows = len(self.checkLines) + (len(self.run.legs) + 1 if self.run else 0)
+        self.results.config(height=min(16, max(5, rows)))
         if self.run is None:
+            self._showCheckLines()
             self.results.config(state="disabled")
             return
         unit = UNITS[0 if self.run.angular else 1]
@@ -756,7 +789,13 @@ class PidTunerWindow(tk.Toplevel):
                 "end", f"{leg['label']:<10}{leg['target']:>8.1f}{unit:<1}{overshoot:>11.2f}"
                        f"{(str(settle) + 'ms') if settle >= 0 else 'never':>9}{final:>9.2f}"
                        f"{dur:>7}ms\n", tag)
+        self._showCheckLines()
         self.results.config(state="disabled")
+
+    def _showCheckLines(self):
+        for level, text in self.checkLines:
+            tag = {"OK": "ok", "BAD": "bad"}.get(level, ())
+            self.results.insert("end", f"{level:<5}{text}\n", tag)
 
     # -- graph --
     def scheduleRedraw(self):
@@ -976,6 +1015,10 @@ class _FakeLink:
             self.startFakeRun(int(f[2]), f[1] == "SWEEP", int(f[3]) if len(f) > 3 else 0)
         elif f[:2] == ["PID", "CAL"]:
             pass
+        elif f[:2] == ["PID", "CHECK"]:
+            self.lines += ["PID|CHECK|BEGIN", "PID|CHECK|OK LEFT (left_motor_group) drive: all 5 motors turn together",
+                           "PID|CHECK|BAD LemLib's CLOCKWISE command turned the robot COUNTER-clockwise (fake robot)",
+                           "PID|CHECK|END"]
         elif f[:2] == ["PID", "STOP"]:
             self.lines.append("PID|DONE|1")
             self.busy = False
