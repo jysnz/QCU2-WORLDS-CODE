@@ -8,6 +8,7 @@
 #include "pros/imu.hpp"
 #include "pros/motors.hpp"
 #include "pros/rotation.hpp"
+#include "sensor_filter.hpp"
 #include "tracking_calibration.hpp"
 
 // ─── Motors ──────────────────────────────────────────────────────────────────
@@ -28,12 +29,15 @@ extern pros::adi::DigitalIn lift_limit_switch;     // bottom of lift travel
 // get_rotation(), so the correction reaches odometry without patching LemLib.
 class ScaledImu : public pros::Imu {
   double scale;
+  // Readings are median filtered (5 samples) then averaged (3 medians). Heading is derived from
+  // the filtered rotation, so it never averages across the 359 -> 0 wrap.
+  mutable MedianAverageFilter<5, 3> filter;
 
 public:
   ScaledImu(std::uint8_t port, double scale) : pros::Imu(port), scale(scale) {}
-  double get_rotation() const override { return pros::Imu::get_rotation() * 360.0 / scale; }
+  double get_rotation() const override { return filter.update(pros::Imu::get_rotation()) * 360.0 / scale; }
   double get_heading() const override {
-    double h = std::fmod(pros::Imu::get_heading() * 360.0 / scale, 360.0);
+    double h = std::fmod(get_rotation(), 360.0);
     return h < 0 ? h + 360.0 : h; // scaling can push a reading outside 0..360
   }
   double rawRotation() const { return pros::Imu::get_rotation(); } // unscaled, for calibration

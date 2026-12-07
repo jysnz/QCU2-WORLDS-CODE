@@ -1582,7 +1582,7 @@ class PlannerWindow(tk.Toplevel):
         cards = [(kind, None) for kind in ("liftToLevel", "liftToAngle", "claw", "clawArmToAngle",
                                             "homeLift", "homeClawArm",
                                             "goToPin", "shootAtGoal", "goToMatchload", "odomReset",
-                                            "stallReset", "driveStraight", "holdTurn")]
+                                            "setPose", "stallReset", "driveStraight", "holdTurn")]
         cards.extend(("liftCombo", name) for name in LIFT_COMBOS)
         for i, (kind, combo) in enumerate(cards):
             self._functionButton(fgrid, kind, combo).grid(row=i // 3, column=i % 3,
@@ -1770,6 +1770,7 @@ class PlannerWindow(tk.Toplevel):
                        "goToMatchload": ("Go to matchload", "tap spot + goal"),
                        "goToPin": ("Grab pin", "drive + grab"),
                        "odomReset": ("Odom reset", "x/y from walls"),
+                       "setPose": ("Reset to point", "set odom x, y, heading"),
                        "stallReset": ("Stall reset", "drive to wall, set pose"),
                        "driveStraight": ("Drive straight", "so many inches"),
                        "holdTurn": ("Hold turn", "turn, stay on spot")}

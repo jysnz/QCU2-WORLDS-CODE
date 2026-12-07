@@ -2,6 +2,7 @@
 
 #include "pros/rotation.hpp"
 #include "pros/rtos.hpp"
+#include "sensor_filter.hpp"
 
 // LemLib reads Rotation::get_position() virtually. Scale changes are anchored
 // at the current position so they never rescale distance already integrated.
@@ -23,6 +24,7 @@ private:
     mutable pros::Mutex mutex;
     mutable double rawAnchor = 0, scaledAnchor = 0;
     mutable std::int32_t lastRaw = 0, lastPosition = 0;
+    mutable MedianAverageFilter<5, 3> filter; // median of 5 raw samples, then mean of 3 medians
 };
 
 void trackingCalibrationInitialize(double previousVertical, double previousHorizontal);

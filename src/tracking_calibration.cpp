@@ -29,9 +29,11 @@ bool validDiameter(double value) { return std::isfinite(value) && value >= 0.25 
 
 std::int32_t CalibratedRotation::get_position() const {
     mutex.take();
-    const auto raw = rawPosition();
-    if (raw != PROS_ERR) {
-        lastRaw = raw;
+    const auto sensorRaw = rawPosition();
+    if (sensorRaw != PROS_ERR) {
+        // median filter the raw reading first, then average it
+        const double raw = filter.update(static_cast<double>(sensorRaw));
+        lastRaw = static_cast<std::int32_t>(std::lround(raw));
         const double position = scaledAnchor + (raw - rawAnchor) * diameter / nominal;
         lastPosition = static_cast<std::int32_t>(std::lround(std::clamp(
             position, -2147483648.0, 2147483646.0)));
@@ -44,15 +46,17 @@ std::int32_t CalibratedRotation::get_position() const {
 std::int32_t CalibratedRotation::reset_position() const {
     mutex.take();
     const auto result = pros::Rotation::reset_position();
-    if (result != PROS_ERR) rawAnchor = scaledAnchor = lastRaw = lastPosition = 0;
+    if (result != PROS_ERR) {
+        rawAnchor = scaledAnchor = lastRaw = lastPosition = 0;
+        filter.reset();
+    }
     mutex.give();
     return result;
 }
 
 void CalibratedRotation::installDiameter(double value) {
     mutex.take();
-    const auto raw = rawPosition();
-    if (raw != PROS_ERR) lastRaw = raw;
+    // lastRaw is the last filtered reading, the same value get_position() scaled from
     scaledAnchor += (lastRaw - rawAnchor) * diameter / nominal;
     rawAnchor = lastRaw;
     diameter = value;
