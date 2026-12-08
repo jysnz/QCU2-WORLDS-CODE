@@ -1,834 +1,166 @@
+#include "lift_tuning.hpp"
 #include "autonomous.hpp"
+#include "auton_select.hpp"
 #include "functions.hpp"
 #include "lemlib/chassis/chassis.hpp"
 #include "motors.hpp"
+#include "run_log.hpp"
 
-extern int currentAutonIndex;
-
-void twoVtwo_left_red() {
-  gateClose();
-  chassis.moveToPoint(0, 38, 3000, {.maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-90, 1000); // Turn to matchload
-  chassis.waitUntilDone();
-  intakeBlock();
-  reset();
-  gateClose();
-
-  chassis.moveToPoint(0, 12, 3000, {.maxSpeed = 50}); // Go to intake
-  chassis.waitUntilDone();
-  // pros::delay(180);
-
-  chassis.moveToPoint(0, -25, 3000,
-                      {.forwards = false, .maxSpeed = 50}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  startCatapultShoot(); // Shoot 1
-  startCatapultShoot(); // Shoot 1
-  reset();
-
-  chassis.moveToPoint(0, 7, 3000, {.minSpeed = 80}); 
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -7, 1000, {.forwards = false, .minSpeed = 80});
-  chassis.waitUntilDone();
-
-  reset();
-
-  intakeBlock();
-
-  chassis.moveToPoint(0, 32, 3000,
-                      {.maxSpeed = 40}); // Forward to intake enemyballs
-  chassis.waitUntilDone();
-  pros::delay(700);
-
-  startCatapultShoot();
-  startCatapultShoot();
-
-  gateClose();
-
-  pros::delay(3000);
-  reset();
-
-  chassis.moveToPoint(0, -8.5, 3000, {.forwards = false, .maxSpeed = 40});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(47, 1000);
-  chassis.waitUntilDone();
-  reset();
-
-  matchloadUp();
-  midGoalArm();
-
-  chassis.moveToPoint(-1, -51.5, 3000,
-                      {
-                          .forwards = false,
-                          .maxSpeed = 100,
-                      }); // Go to middle goal
-  chassis.waitUntilDone();
-
-  startCatapultShoot(true, true);
-  startCatapultShoot(true, true);
-
-  chassis.moveToPoint(-1, -20.5, 3000, {.maxSpeed = 40}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.turnToHeading(-45, 1000);
-  chassis.waitUntilDone();
-  reset();
-  longGoalArm();
-
-  descoreDown();
-  chassis.moveToPoint(
-      0, -16, 3000, {.forwards = false, .minSpeed = 127}); // Go forward descore
-  chassis.waitUntilDone();
-
-  gateReset();
+// Names the step in the run report (Path Planner > Robot > Last run report). The numbers are the
+// "// N:" comments below. Saving this plan from the planner removes these calls.
+static void autoStep(int step) {
+    runlog::setStep(step);
+    runlog::event("step %d begin lift %.1f claw %d", step, liftPositionDeg(), (int)clawPistonExtended());
 }
 
-void twoVtwo_left_blue() {
-  gateClose();
-  chassis.moveToPoint(0, 38, 3000, {.maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-90, 1000); // Turn to matchload
-  chassis.waitUntilDone();
-  intakeBlock();
-  reset();
-  gateClose();
-
-  chassis.moveToPoint(0, 12, 3000, {.maxSpeed = 50}); // Go to intake
-  chassis.waitUntilDone();
-  // pros::delay(180);
-
-  chassis.moveToPoint(0, -25, 3000,
-                      {.forwards = false, .maxSpeed = 50}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  startCatapultShoot(); // Shoot 1
-  startCatapultShoot(); // Shoot 1
-  reset();
-
-  chassis.moveToPoint(0, 7, 3000, {.minSpeed = 80}); 
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -7, 1000, {.forwards = false, .minSpeed = 80});
-  chassis.waitUntilDone();
-
-  reset();
-
-  intakeBlock();
-
-  chassis.moveToPoint(0, 32, 3000,
-                      {.maxSpeed = 40}); // Forward to intake enemyballs
-  chassis.waitUntilDone();
-  pros::delay(700);
-
-  startCatapultShoot();
-  startCatapultShoot();
-
-  gateClose();
-
-  pros::delay(3000);
-  reset();
-
-  chassis.moveToPoint(0, -7, 3000, {.forwards = false, .maxSpeed = 40});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(47, 1000);
-  chassis.waitUntilDone();
-  reset();
-
-  matchloadUp();
-  midGoalArm();
-
-  chassis.moveToPoint(-1, -51.5, 3000,
-                      {
-                          .forwards = false,
-                          .maxSpeed = 100,
-                      }); // Go to middle goal
-  chassis.waitUntilDone();
-
-  startCatapultShoot(true, true);
-  startCatapultShoot(true, true);
-
-  chassis.moveToPoint(-1, -20.5, 3000, {.maxSpeed = 40}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.turnToHeading(-45, 1000);
-  chassis.waitUntilDone();
-  reset();
-  longGoalArm();
-
-  descoreDown();
-  chassis.moveToPoint(
-      0, -16, 3000, {.forwards = false, .minSpeed = 127}); // Go forward descore
-  chassis.waitUntilDone();
-
-  gateReset();
+// BEGIN planner: new_route  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void new_route() { //Working, short auto
+    chassis.setPose(-58.40, -34.60, 44.70);  // start pose
+    liftRunAngle(50.0, true, 2000);  // 1: liftToAngle 50 deg (async)
+    chassis.moveToPoint(-53.40, -29.60, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 2: moveToPoint (-53.4, -29.6) 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 3: waitUntilDone
+    setClawPiston(true);  // 4: claw ON
+    liftHomeAsync();  // 5: homeLift (async)
+    chassis.moveToPoint(-58.50, -34.60, 1500, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 6: moveToPoint (-58.5, -34.6) BWD 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 7: waitUntilDone
+    goToPin(-48.00, -48.00, 1, 3500, 127, true, 8.62, 10.00, 40);  // 8: goToPin (-48.0, -48.0) lift Level2 3500ms
+    chassis.turnToPoint(-49.00, -30.30, 2100, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 9: turnToPoint (-49.0, -30.3) 2100ms
+    while (chassis.isInMotion()) pros::delay(10);  // 10: waitUntilDone
+    chassis.moveToPoint(-50.20, -31.90, 1600, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 11: moveToPoint (-50.2, -31.9) 1600ms
+    while (chassis.isInMotion()) pros::delay(10);  // 12: waitUntilDone
+    liftRunLevel(1, true, false, 2000);  // 13: liftToLevel Level2 DROP
 }
+// END planner: new_route
 
-void twoVtwo_right_red() {
-  gateClose();
-  chassis.moveToPoint(0, 38, 3000, { .maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(90, 1000); // Turn to matchload
-  chassis.waitUntilDone();
-  intakeBlock();
-  reset();
-  gateClose();
-
-  chassis.moveToPoint(0, 10, 3000, {.maxSpeed = 70}); // Go to intake
-  chassis.waitUntilDone();
-  pros::delay(230);
-
-  chassis.moveToPoint(0, -25, 3000,
-                      {.forwards = false, .maxSpeed = 40}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  startCatapultShoot(true, true); // Shoot 1
-  startCatapultShoot(true, true); // Shoot 1
-  reset();
-
-  chassis.moveToPoint(0, 10, 3000, {.minSpeed = 80}); 
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -10, 1000, {.forwards = false, .minSpeed = 80});
-  chassis.waitUntilDone();
-
-  reset();
-
-  intakeBlock();
-
-  chassis.moveToPoint(0, 32, 3000,
-                      {.maxSpeed = 40}); // Forward to intake enemyballs
-  chassis.waitUntilDone();
-  pros::delay(350);
-
-  startCatapultShoot();
-
-  gateClose();
-
-  pros::delay(3000);
-  reset();
-
-  chassis.moveToPoint(0, -14, 3000, {.forwards = false, .maxSpeed = 40});
-
-  chassis.turnToHeading(133, 1000);
-  chassis.waitUntilDone();
-  reset();
-
-  matchloadUp();
-
-  chassis.moveToPoint(-1, 37.5, 3000, {.maxSpeed = 100}); // Go to middle goal
-  chassis.waitUntilDone();
-
-  outtakeBlock(100); // Outtake to descore
-  pros::delay(1200);
-
-  chassis.moveToPoint(-1, 43, 3000, {.maxSpeed = 100}); // Go forward descore
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(-1, 10, 3000,
-                      {.forwards = false, .maxSpeed = 70}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(48, 1000);
-  chassis.waitUntilDone();
-  reset();
-  matchloadUp();
-  descoreDown();
-
-  chassis.moveToPoint(0, 14, 3000, {.minSpeed = 127}); // Go forward descore
-  chassis.waitUntilDone();
-  intakeStop();
-
-  gateReset();
+// BEGIN planner: new_route_copy_real  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
+void new_route_copy_real() {
+    chassis.setPose(-58.40, -34.60, 44.70);  // start pose
+    liftRunCombo(1, false);  // 1: liftCombo arm_stall_down
+    liftRunAngle(70.0, true, 2000);  // 2: liftToAngle 70 deg (async)
+    chassis.moveToPoint(-53.40, -29.60, 1400, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 3: moveToPoint (-53.4, -29.6) 1400ms
+    while (chassis.isInMotion()) pros::delay(10);  // 4: waitUntilDone
+    setClawPiston(true);  // 5: claw ON
+    liftHomeAsync();  // 6: homeLift (async)
+    chassis.moveToPoint(-58.50, -34.60, 1500, {.forwards = false, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 3.00});  // 7: moveToPoint (-58.5, -34.6) BWD 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 8: waitUntilDone
+    goToPin(-48.00, -48.00, 1, 3050, 127, true, 10.00, 10.00, 40);  // 9: goToPin (-48.0, -48.0) lift Level2 3050ms
+    chassis.turnToPoint(-49.00, -30.30, 2000, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 10: turnToPoint (-49.0, -30.3) 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 11: waitUntilDone
+    chassis.moveToPoint(-50.20, -31.90, 1600, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 12: moveToPoint (-50.2, -31.9) 1600ms
+    while (chassis.isInMotion()) pros::delay(10);  // 13: waitUntilDone
+    liftRunLevel(1, true, false, 2000);  // 14: liftToLevel Level2 DROP
+    liftHomeAsync();  // 15: homeLift (async)
+    chassis.turnToHeading(0.24, 1250, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 16: turnToHeading hdg 0.2 1250ms
+    while (chassis.isInMotion()) pros::delay(10);  // 17: waitUntilDone
+    chassis.moveToPoint(-49.60, -55.10, 1850, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 18: moveToPoint (-49.6, -55.1) BWD 1850ms
+    while (chassis.isInMotion()) pros::delay(10);  // 19: waitUntilDone
+    swingToHeading(269.10, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 20: swingToHeading hdg 269.1 RIGHT BWD 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 21: waitUntilDone
+    driveUntilStall(-56.10, -61.80, 269.10, true, 60, 2000, 30, 150, 10);  // 22: stallReset to wall -> (-56.1, -61.8) hdg 269.1 speed 60>30 stall<10rpm/150ms 2000ms
+    setClawPiston(false);  // 23: claw OFF
+    liftRunLevel(2, false, true, 2000);  // 24: liftToLevel Level3 LIFT (async)
+    chassis.moveToPoint(-38.90, -60.40, 1450, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 25: moveToPoint (-38.9, -60.4) BWD 1450ms
+    while (chassis.isInMotion()) pros::delay(10);  // 26: waitUntilDone
+    chassis.turnToHeading(0.00, 1900, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 27: turnToHeading hdg 0.0 1900ms
+    while (chassis.isInMotion()) pros::delay(10);  // 28: waitUntilDone
+    driveStraight(36.00, 1500, 60);  // 29: driveStraight 36 in speed 60 1500ms
+    liftRunLevel(2, true, false, 2000);  // 30: liftToLevel Level3 DROP
+    liftHomeAsync();  // 31: homeLift (async)
+    chassis.turnToHeading(0.24, 1250, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 32: turnToHeading hdg 0.2 1250ms
+    while (chassis.isInMotion()) pros::delay(10);  // 33: waitUntilDone
+    chassis.moveToPoint(-49.60, -55.10, 1850, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 34: moveToPoint (-49.6, -55.1) BWD 1850ms
+    while (chassis.isInMotion()) pros::delay(10);  // 35: waitUntilDone
+    swingToHeading(269.10, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 36: swingToHeading hdg 269.1 RIGHT BWD 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 37: waitUntilDone
+    driveUntilStall(-56.10, -61.80, 269.10, true, 60, 2000, 30, 150, 10);  // 38: stallReset to wall -> (-56.1, -61.8) hdg 269.1 speed 60>30 stall<10rpm/150ms 2000ms
+    setClawPiston(false);  // 39: claw OFF
+    liftRunLevel(3, false, true, 2000);  // 40: liftToLevel Level4 LIFT (async)
+    chassis.moveToPoint(-38.90, -60.40, 1450, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 41: moveToPoint (-38.9, -60.4) BWD 1450ms
+    while (chassis.isInMotion()) pros::delay(10);  // 42: waitUntilDone
+    chassis.turnToHeading(0.00, 1900, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 43: turnToHeading hdg 0.0 1900ms
+    while (chassis.isInMotion()) pros::delay(10);  // 44: waitUntilDone
+    pros::delay(500);  // 45: wait 500 ms
+    driveStraight(36.00, 1500, 60);  // 46: driveStraight 36 in speed 60 1500ms
+    liftRunLevel(3, true, false, 2000);  // 47: liftToLevel Level4 DROP
+    swingToHeading(231.10, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 48: swingToHeading hdg 231.1 RIGHT BWD 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 49: waitUntilDone
+    chassis.turnToHeading(243.27, 1250, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 50: turnToHeading hdg 243.3 1250ms
+    while (chassis.isInMotion()) pros::delay(10);  // 51: waitUntilDone
+    chassis.moveToPoint(0.60, -12.90, 2200, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 52: moveToPoint (0.6, -12.9) BWD 2200ms
+    while (chassis.isInMotion()) pros::delay(10);  // 53: waitUntilDone
 }
+// END planner: new_route_copy_real
 
-void twoVtwo_right_blue() {
-  gateClose();
-  chassis.moveToPoint(0, 38, 3000, {.forwards = false, .maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(90, 1000); // Turn to matchload
-  chassis.waitUntilDone();
-  intakeBlock();
-  reset();
-  gateClose();
-
-  chassis.moveToPoint(0, 12, 3000, {.maxSpeed = 50}); // Go to intake
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -25, 3000,
-                      {.forwards = false, .maxSpeed = 40}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  startCatapultShoot(); // Shoot 1
-  startCatapultShoot(); // Shoot 1
-
-  reset();
-  chassis.moveToPoint(0, 10, 3000); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -10, 1000, {.forwards = false});
-  chassis.waitUntilDone();
-
-  reset();
-
-  intakeBlock();
-
-  chassis.moveToPoint(0, 32, 3000,
-                      {.maxSpeed = 40}); // Forward to intake enemyballs
-  chassis.waitUntilDone();
-  pros::delay(350);
-
-  startCatapultShoot();
-
-  gateClose();
-
-  pros::delay(3000);
-  reset();
-
-  chassis.moveToPoint(0, -12, 3000, {.forwards = false, .maxSpeed = 40});
-
-  chassis.turnToHeading(133, 1000);
-  chassis.waitUntilDone();
-  reset();
-
-  matchloadUp();
-
-  chassis.moveToPoint(-1, 40.5, 3000, {.maxSpeed = 100}); // Go to middle goal
-  chassis.waitUntilDone();
-
-  outtakeBlock(100); // Outtake to descore
-  pros::delay(1200);
-
-  chassis.moveToPoint(-1, 42, 3000, {.maxSpeed = 100}); // Go forward descore
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(-1, 38, 3000, {.forwards = false, .maxSpeed = 100}); 
-  chassis.moveToPoint(-1, 42, 3000, {.maxSpeed = 100}); // Go forward descore
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(-1, 15, 3000,
-                      {.forwards = false, .maxSpeed = 70}); // Go back to shoot
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(48, 1000);
-  chassis.waitUntilDone();
-  reset();
-
-  descoreDown();
-  chassis.moveToPoint(0, 12, 3000, {.minSpeed = 127}); // Go forward descore
-  chassis.waitUntilDone();
-  intakeStop();
-  
-  gateReset(); 
-}
-
+// BEGIN planner: skills  (tools/path_planner.py -- saving this plan again replaces everything up to END)
+// Coordinates: inches, origin at field centre, heading 0 = +y, clockwise +.
 void skills() {
-  // chassis.moveToPoint(0, 30, 3000, {.maxSpeed = 100}); // Go to matchload
-  // chassis.waitUntilDone();
-
-  // chassis.turnToHeading(90, 1000); // Turn to matchload
-  // chassis.waitUntilDone();
-  // reset();
-  // intakeBlock();
-
-  // gateClose();
-  // chassis.moveToPoint(0, 14, 3000, {.maxSpeed = 40}); // Go to intake
-  // chassis.waitUntilDone();
-  // drivetrainLock();
-
-  // reset();
-
-  // chassis.moveToPoint(0, -10, 3000, {.forwards = false, .maxSpeed = 100});
-  // chassis.waitUntilDone();
-  // matchloadUp();
-
-  // chassis.turnToHeading(-145, 1000);
-  // chassis.waitUntilDone();
-
-  // reset();
-
-  // chassis.moveToPoint(-13, 100, 3500, {.maxSpeed = 100});
-  // chassis.waitUntilDone();
-  
-  // reset();
-
-  // chassis.moveToPoint(0, -15, 3000, {.forwards = false, .maxSpeed = 100});
-  // chassis.waitUntilDone();
-
-  // chassis.turnToHeading(-90, 1000);
-  // chassis.waitUntilDone();
-
-  // reset();
-
-  // chassis.moveToPoint(0, -20, 1500, {.forwards = false, .maxSpeed = 100});
-  // chassis.waitUntilDone();
-
-  // matchloadDown();
-
-  // reset();
-  // chassis.moveToPoint(0, 7, 3000, {.maxSpeed = 100}); // Go to matchload
-  // chassis.waitUntilDone();
-
-  // chassis.moveToPoint(0, -7, 3000, {.forwards = false, .maxSpeed = 100});
-  // chassis.waitUntilDone();
-
-  // startCatapultShoot();
-  // startCatapultShoot();
-
-  // reset();
-
-  // gateClose();
-
-  // chassis.moveToPoint(0, 38, 3000, {.maxSpeed = 40}); // Go to intake
-  // chassis.waitUntilDone();
-  // drivetrainLock();
-
-  // chassis.moveToPoint(0, 0, 3000, {.forwards = false, .maxSpeed = 40});
-  // chassis.waitUntilDone();
-
-  // reset();
-  // chassis.moveToPoint(0, 7, 3000, {.maxSpeed = 100}); // Go to matchload
-  // chassis.waitUntilDone();
-
-  // chassis.moveToPoint(0, -7, 3000, {.forwards = false, .maxSpeed = 100});
-  // chassis.waitUntilDone();
-
-  // startCatapultShoot();
-  // startCatapultShoot();
-
-  // reset();
-  // intakeStop();
-
-//   matchloadUp(); // extra 2 points
-
-//   intakeBlock();
-
-//   chassis.moveToPoint(17, 17, 1000, {.maxSpeed = 100});
-//   chassis.waitUntilDone();
-  
-//   reset();
-
-//   chassis.moveToPoint(0, -5, 1000, {.forwards = false, .maxSpeed = 100});
-//   chassis.waitUntilDone();
-//   chassis.moveToPoint(0, 2, 1000, {.maxSpeed = 100});
-//   chassis.waitUntilDone();
-
-//   reset();  
-
-//   chassis.moveToPoint(28, -18, 1500, {.forwards = false, .maxSpeed = 100});
-//   chassis.waitUntilDone();
-
-//   startCatapultShoot(false, true);
-//   startCatapultShoot(false, true);
-
-//   reset();
-//   matchloadDown();
-
-  chassis.moveToPoint(0, 10, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-90, 1000);
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, 92.5, 3000, {.maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.turnToHeading(90, 1000);
-  chassis.waitUntilDone();
-  reset();
-  
-  gateClose();
-  intakeBlock();
-
-  chassis.moveToPoint(0, 20, 2000, {.maxSpeed = 40});// Go to intake
-  chassis.waitUntilDone();
-  drivetrainLock();
-
-  reset();
-
-  chassis.moveToPoint(0, -10, 3000, {.forwards = false, .maxSpeed = 80});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-145, 1000);
-  chassis.waitUntilDone();  
-
-  matchloadUp();
-  intakeStop();
-
-  reset();
-
-  chassis.moveToPoint(-13, 100, 3500, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, -15, 3000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-90, 1000);
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, -20, 1500, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-  chassis.moveToPoint(0, 5, 1000, {.maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -5, 1000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  matchloadDown();
-
-  startCatapultShoot(false, true);
-  startCatapultShoot(false, true);
-
-  reset();
-
-  pros::delay(300);
-  intakeBlock();
-  gateClose();
-  chassis.moveToPoint(0, 40, 3000, {.maxSpeed = 40}); // Go to intake
-  chassis.waitUntilDone();
-  drivetrainLock();
-
-  chassis.moveToPoint(0, -2, 3000, {.forwards = false, .maxSpeed = 80});
-  chassis.waitUntilDone();
-
-  reset();
-  chassis.moveToPoint(0, 7, 1000, {.maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -7, 1000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  startCatapultShoot(false, true);
-  startCatapultShoot(false, true);
-
-  matchloadUp();
-
-  intakeBlock();
-
-  chassis.moveToPoint(17, 17, 1000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-  
-  reset();
-
-  chassis.moveToPoint(0, -5, 1000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-  chassis.moveToPoint(0, 2, 1000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();  
-
-  chassis.moveToPoint(28, -18, 1500, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  startCatapultShoot(false, true);
-  startCatapultShoot(false, true);
-
-  reset();
-
-  chassis.moveToPoint(0, 10, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-45, 1000);
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(-58, 32, 3000, {.minSpeed = 127});
-  chassis.waitUntilDone();
-
+    chassis.setPose(-58.40, -34.60, 44.70);  // start pose
+    homeLiftArm(nullptr, true);  // 1: homeClawArm
+    liftRunAngle(80.0, true, 2000);  // 2: liftToAngle 80 deg (async)
+    chassis.moveToPoint(-53.40, -29.60, 1500, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 3: moveToPoint (-53.4, -29.6) 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 4: waitUntilDone
+    setClawPiston(true);  // 5: claw ON
+    liftHomeAsync();  // 6: homeLift (async)
+    chassis.moveToPoint(-58.50, -34.60, 1500, {.forwards = false, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 3.00});  // 7: moveToPoint (-58.5, -34.6) BWD 1500ms
+    while (chassis.isInMotion()) pros::delay(10);  // 8: waitUntilDone
+    goToPin(-48.00, -48.00, 1, 3050, 127, true, 10.00, 10.00, 40);  // 9: goToPin (-48.0, -48.0) lift Level2 3050ms
+    chassis.turnToPoint(-49.00, -30.30, 2000, {.forwards = true, .direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 60, .earlyExitRange = 6.00});  // 10: turnToPoint (-49.0, -30.3) 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 11: waitUntilDone
+    chassis.moveToPoint(-50.20, -31.90, 1600, {.forwards = true, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 12: moveToPoint (-50.2, -31.9) 1600ms
+    while (chassis.isInMotion()) pros::delay(10);  // 13: waitUntilDone
+    liftRunLevel(1, true, false, 2000);  // 14: liftToLevel Level2 DROP
+    liftHomeAsync();  // 15: homeLift (async)
+    chassis.turnToHeading(0.24, 1250, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 16: turnToHeading hdg 0.2 1250ms
+    while (chassis.isInMotion()) pros::delay(10);  // 17: waitUntilDone
+    chassis.moveToPoint(-49.60, -55.10, 1850, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 18: moveToPoint (-49.6, -55.1) BWD 1850ms
+    while (chassis.isInMotion()) pros::delay(10);  // 19: waitUntilDone
+    swingToHeading(269.10, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 20: swingToHeading hdg 269.1 RIGHT BWD 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 21: waitUntilDone
+    driveUntilStall(-56.10, -61.80, 269.10, true, 60, 2000, 30, 150, 10);  // 22: stallReset to wall -> (-56.1, -61.8) hdg 269.1 speed 60>30 stall<10rpm/150ms 2000ms
+    setClawPiston(false);  // 23: claw OFF
+    liftRunLevel(2, false, true, 2000);  // 24: liftToLevel Level3 LIFT (async)
+    chassis.moveToPoint(-38.60, -56.40, 1450, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 25: moveToPoint (-38.6, -56.4) BWD 1450ms
+    while (chassis.isInMotion()) pros::delay(10);  // 26: waitUntilDone
+    chassis.turnToHeading(0.00, 1900, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 27: turnToHeading hdg 0.0 1900ms
+    while (chassis.isInMotion()) pros::delay(10);  // 28: waitUntilDone
+    driveStraight(32.00, 1500, 60);  // 29: driveStraight 32 in speed 60 1500ms
+    liftRunLevel(2, true, false, 2000);  // 30: liftToLevel Level3 DROP
+    liftHomeAsync();  // 31: homeLift (async)
+    chassis.moveToPoint(-49.60, -55.10, 1850, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 32: moveToPoint (-49.6, -55.1) BWD 1850ms
+    while (chassis.isInMotion()) pros::delay(10);  // 33: waitUntilDone
+    swingToHeading(269.10, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 34: swingToHeading hdg 269.1 RIGHT BWD 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 35: waitUntilDone
+    driveUntilStall(-56.10, -61.80, 269.10, true, 60, 2000, 30, 150, 10);  // 36: stallReset to wall -> (-56.1, -61.8) hdg 269.1 speed 60>30 stall<10rpm/150ms 2000ms
+    setClawPiston(false);  // 37: claw OFF
+    chassis.moveToPoint(-41.10, -56.40, 1450, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 38: moveToPoint (-41.1, -56.4) BWD 1450ms
+    liftRunLevel(3, false, false, 5000);  // 39: liftToLevel Level4 LIFT
+    while (chassis.isInMotion()) pros::delay(10);  // 40: waitUntilDone
+    chassis.turnToHeading(0.00, 1900, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 41: turnToHeading hdg 0.0 1900ms
+    while (chassis.isInMotion()) pros::delay(10);  // 42: waitUntilDone
+    pros::delay(500);  // 43: wait 500 ms
+    driveStraight(32.00, 1500, 60);  // 44: driveStraight 32 in speed 60 1500ms
+    liftRunLevel(3, true, false, 2000);  // 45: liftToLevel Level4 DROP
+    liftHomeAsync();  // 46: homeLift (async)
+    chassis.moveToPoint(-49.60, -55.10, 1850, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 47: moveToPoint (-49.6, -55.1) BWD 1850ms
+    while (chassis.isInMotion()) pros::delay(10);  // 48: waitUntilDone
+    swingToHeading(269.10, lemlib::DriveSide::RIGHT, 2000, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 49: swingToHeading hdg 269.1 RIGHT BWD 2000ms
+    while (chassis.isInMotion()) pros::delay(10);  // 50: waitUntilDone
+    driveUntilStall(-56.10, -61.80, 269.10, true, 60, 2000, 30, 150, 10);  // 51: stallReset to wall -> (-56.1, -61.8) hdg 269.1 speed 60>30 stall<10rpm/150ms 2000ms
+    setClawPiston(false);  // 52: claw OFF
+    chassis.moveToPoint(-53.00, -61.80, 1100, {.forwards = false, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 53: moveToPoint (-53.0, -61.8) BWD 1100ms
+    while (chassis.isInMotion()) pros::delay(10);  // 54: waitUntilDone
+    swingToHeading(90.00, lemlib::DriveSide::RIGHT, 2950, {.direction = lemlib::AngularDirection::AUTO, .maxSpeed = 127, .minSpeed = 0, .earlyExitRange = 0.00});  // 55: swingToHeading hdg 90.0 RIGHT BWD 2950ms
+    while (chassis.isInMotion()) pros::delay(10);  // 56: waitUntilDone
+    liftRunLevel(3, false, false, 2000);  // 57: liftToLevel Level4 LIFT
+    driveStraight(32.00, 1500, 80);  // 58: driveStraight 32 in speed 80 1500ms
+    liftRunLevel(3, true, false, 2000);  // 59: liftToLevel Level4 DROP
 }
+// END planner: skills
 
-void skillsV1() {
-  reset();
-  chassis.moveToPoint(0, 30, 3000, {.maxSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(90, 1000); // Turn to matchload
-  chassis.waitUntilDone();
-  reset();
-
-  intakeBlock();
-  gateClose();
-
-  chassis.moveToPoint(0, 12.5, 3000, {.maxSpeed = 50});
-  pros::delay(300);
-  
-  reset();
-
-  chassis.moveToPoint(0, -10, 3000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-  matchloadUp();
-  intakeStop();
-
-  matchloadUp();
-  chassis.turnToHeading(-140, 1000);
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, 15, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(-9.5, 10, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-  reset();
-  chassis.moveToPoint(0, 65, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(-18.5, 20, 3000);
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(20, 1000);
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(0, -10, 3000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  matchloadDown();
-  startCatapultShoot(true, true);
-  pros::delay(250);
-  startCatapultShoot(true, true);
-
-  intakeBlock();
-
-  reset();
-  chassis.moveToPoint(0, 7, 2000, {.minSpeed = 80}); // Go to matchload
-  chassis.waitUntilDone();
-
-  gateClose();
-
-  chassis.moveToPoint(0, -7, 2000, {.forwards = false, .minSpeed = 80});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, 40, 3000, {.maxSpeed = 50}); // Go to intake
-  chassis.waitUntilDone();
-  drivetrainLock();
-  pros::delay(300);
-  intakeStop();
-
-  chassis.moveToPoint(0, -3, 3000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  startCatapultShoot(true, true);
-  pros::delay(250);
-  startCatapultShoot(true, true);
-  pros::delay(250);
-  startCatapultShoot();
-
-  reset();
-  chassis.moveToPoint(0, 7, 2000, {.minSpeed = 100}); // Go to matchload
-  chassis.waitUntilDone();
-
-  gateClose();
-
-  chassis.moveToPoint(0, -10, 2000, {.forwards = false, .minSpeed = 80});
-  chassis.waitUntilDone();
-  pros::delay(500);
-
-  reset();
-
-  chassis.moveToPoint(0, 10, 3000, {.maxSpeed = 80});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-90, 1000);
-  chassis.waitUntilDone();
-  
-  reset();
-
-  chassis.moveToPoint(0, 91.5, 3500, {.maxSpeed = 80});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(90, 1000);
-  chassis.waitUntilDone();
-
-  //2nd part
-  intakeBlock();
-  reset();
-
-  chassis.moveToPoint(0, 25, 3000, {.maxSpeed = 50}); // Go to intake
-  chassis.waitUntilDone();
-  drivetrainLock();
-  pros::delay(300);
-  intakeStop();
-
-  reset();
-
-  chassis.moveToPoint(0, -10, 3000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-  matchloadUp();
-  intakeStop();
-
-  matchloadUp();
-  chassis.turnToHeading(-140, 1000);
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, 15, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(-9.5, 10, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-  reset();
-  chassis.moveToPoint(0, 65, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(-18.5, 20, 3000);
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(20, 1000);
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, -12, 1500, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-  matchloadDown();
-  startCatapultShoot(true, true);
-  pros::delay(250);
-  startCatapultShoot(true, true);
-
-  reset();
-  chassis.moveToPoint(0, 7, 2000, {.minSpeed = 80}); // Go to matchload
-  chassis.waitUntilDone();
-
-  gateClose();
-
-  chassis.moveToPoint(0, -7, 2000, {.forwards = false, .minSpeed = 80});
-  chassis.waitUntilDone();
-
-  intakeBlock();
-
-  reset();
-
-  pros::delay(300);
-  intakeBlock();
-
-  chassis.moveToPoint(0, 40, 3000, {.maxSpeed = 50}); // Go to intake
-  chassis.waitUntilDone();
-  drivetrainLock();
-  pros::delay(300);
-  intakeStop();
-
-  chassis.moveToPoint(0, -3, 3000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  startCatapultShoot(true, true);
-  pros::delay(250);
-  startCatapultShoot(true, true);
-
-  matchloadUp();
-
-  reset();
-
-  chassis.moveToPoint(0, 10, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(-45, 1000);
-  chassis.waitUntilDone();
-
-  chassis.moveToPoint(-58, 32, 3000, {.minSpeed = 127});
-  chassis.waitUntilDone();
-
-
-}
-
-void SoloAWP_Red_Right() {
-  chassis.moveToPoint(0, -10, 3000, {.forwards = false, .maxSpeed = 100});
-  chassis.waitUntilDone();
-  matchloadUp();
-  intakeStop();
-
-  matchloadUp();
-  chassis.turnToHeading(-140, 1000);
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(0, 15, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(-9.5, 10, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-  reset();
-  chassis.moveToPoint(0, 65, 3000, {.maxSpeed = 100});
-  chassis.waitUntilDone();
-
-  reset();
-
-  chassis.moveToPoint(-18.5, 20, 3000);
-  chassis.waitUntilDone();
-
-  chassis.turnToHeading(20, 1000);
-  chassis.waitUntilDone();
-
-}
-
+// Runs the routine picked on the brain screen (AUTONS). The list is in src/auton_select.cpp.
 void runAutonomous() {
-    switch (currentAutonIndex) {
-        case 0: // 2v2 Left
-            leverReset();
-            twoVtwo_left_red();
-            break;
-        case 1: 
-            leverReset();
-            twoVtwo_left_blue();
-            break;
-        case 2: // 2v2 Right Red
-            leverReset();
-            twoVtwo_right_red();
-            break;
-        case 3: // 2v2 Right Blue
-            leverReset();
-            twoVtwo_right_blue();
-            break;
-        case 4: // Skills
-            leverReset();
-            skills();
-            break;
-        case 5: // SkillsV1
-            leverReset();
-            skillsV1();
-            break;
-        case 6:
-            // SoloAWP_Red_Right
-             SoloAWP_Red_Right();
-             break;
-        default:
-            break;
-    }
+    autonSelect::run();
 }
 

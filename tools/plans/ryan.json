@@ -1,0 +1,110 @@
+{
+  "start": [
+    -58.4,
+    -34.6,
+    41.0
+  ],
+  "blocks": [
+    {
+      "kind": "moveToPoint",
+      "x": -53.0,
+      "y": -28.8,
+      "timeout": 800,
+      "forwards": true,
+      "maxSpeed": 127.0,
+      "minSpeed": 127.0,
+      "earlyExitRange": 0.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "claw",
+      "clawWhich": "CLAW",
+      "clawState": "ON"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -58.5,
+      "y": -34.9,
+      "timeout": 1400,
+      "forwards": false,
+      "maxSpeed": 100.0,
+      "minSpeed": 60.0,
+      "earlyExitRange": 5.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "goToPin",
+      "x": -48.0,
+      "y": -48.0,
+      "level": "Level2",
+      "timeout": 3250,
+      "forwards": true,
+      "maxSpeed": 127.0,
+      "reach": 8.67,
+      "decelRange": 10.0,
+      "decelSpeed": 40.0,
+      "earlyExitRange": 2.0,
+      "wallPin": false,
+      "useVision": true,
+      "useIR": true,
+      "usePose": false
+    },
+    {
+      "kind": "swingToHeading",
+      "theta": 121.7,
+      "side": "LEFT",
+      "timeout": 1000,
+      "forwards": true,
+      "direction": "AUTO",
+      "maxSpeed": 127.0,
+      "minSpeed": 60.0,
+      "earlyExitRange": 2.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "turnToHeading",
+      "theta": 3.37,
+      "timeout": 2000,
+      "direction": "AUTO",
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
+      "earlyExitRange": 0.0
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "moveToPoint",
+      "x": -48.4,
+      "y": -32.0,
+      "timeout": 1350,
+      "forwards": true,
+      "maxSpeed": 127,
+      "minSpeed": 0,
+      "earlyExitRange": 0.0,
+      "decelRange": 0.0,
+      "decelSpeed": 40,
+      "decelSteps": 1
+    },
+    {
+      "kind": "waitUntilDone"
+    },
+    {
+      "kind": "liftToLevel",
+      "level": "Level2",
+      "position": "DROP",
+      "waitLift": "YES",
+      "timeout": 2000
+    }
+  ],
+  "waypoints": []
+}

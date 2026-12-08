@@ -1,0 +1,130 @@
+{
+ "startEnabled": false,
+ "start": 0.0,
+ "limit": 1714.4,
+ "combos": [
+  {
+   "name": "armstall_up",
+   "steps": [
+    {
+     "delay": 0,
+     "dev": 4,
+     "cmd": 1,
+     "speed": 100,
+     "dur": 700,
+     "mode": 3,
+     "angle": 0,
+     "async": 0
+    },
+    {
+     "delay": 0,
+     "dev": 6,
+     "cmd": 3,
+     "speed": 100,
+     "dur": 500,
+     "mode": 0,
+     "angle": 0,
+     "async": 0
+    },
+    {
+     "delay": 0,
+     "dev": 4,
+     "cmd": 1,
+     "speed": 100,
+     "dur": 500,
+     "mode": 3,
+     "angle": 0,
+     "async": 0
+    }
+   ]
+  },
+  {
+   "name": "arm_stall_down",
+   "steps": [
+    {
+     "delay": 0,
+     "dev": 4,
+     "cmd": 0,
+     "speed": 100,
+     "dur": 200,
+     "mode": 0,
+     "angle": 0,
+     "async": 0
+    },
+    {
+     "delay": 0,
+     "dev": 6,
+     "cmd": 4,
+     "speed": 100,
+     "dur": 500,
+     "mode": 0,
+     "angle": 0,
+     "async": 0
+    },
+    {
+     "delay": 0,
+     "dev": 4,
+     "cmd": 0,
+     "speed": 100,
+     "dur": 500,
+     "mode": 3,
+     "angle": 0,
+     "async": 0
+    }
+   ]
+  }
+ ],
+ "levels": [
+  {
+   "name": "Level1",
+   "angle": 0.0,
+   "combo": -1,
+   "drop": -1.0,
+   "dropCombo": -1
+  },
+  {
+   "name": "Level2",
+   "angle": 709.6,
+   "combo": -1,
+   "drop": 338.8,
+   "dropCombo": -1
+  },
+  {
+   "name": "Level3",
+   "angle": 1238.4,
+   "combo": -1,
+   "drop": 862.0,
+   "dropCombo": -1
+  },
+  {
+   "name": "Level4",
+   "angle": 1721.0,
+   "combo": -1,
+   "drop": 1424.6,
+   "dropCombo": -1
+  },
+  {
+   "name": "Level5",
+   "angle": 460.8,
+   "combo": 0,
+   "drop": 32.4,
+   "dropCombo": -1
+  },
+  {
+   "name": "Level6",
+   "angle": 944.2,
+   "combo": 0,
+   "drop": 740.8,
+   "dropCombo": -1
+  },
+  {
+   "name": "Level7",
+   "angle": 1430.6,
+   "combo": 0,
+   "drop": 1206.8,
+   "dropCombo": -1
+  }
+ ],
+ "actions": [],
+ "intake": []
+}

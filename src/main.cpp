@@ -1,245 +1,202 @@
 #include "main.h"
 #include "autonomous.hpp"
+#include "auton_select.hpp"
+#include "plan_runner.hpp"
+#include "driver_menu.hpp"
+#include "distance_diag.hpp"
+#include "imu_calibration.hpp"
+#include "fieldctl/fieldctl.hpp"
 #include "functions.hpp"
+#include "lift_tuning.hpp"
+#include "pid_tuner.hpp"
+#include "run_log.hpp"
+#include "path_planner.hpp"
 #include "lemlib/api.hpp"
 #include "motors.hpp"
+#include "pros/abstract_motor.hpp"
 #include "pros/adi.hpp"
 #include "pros/motors.hpp"
 #include "pros/rtos.hpp"
+#include "screen_task.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
 // ─────────────────────────────────────────────────────────────────────────────
+// VEXNET field control
+// ─────────────────────────────────────────────────────────────────────────────
+// true:  robot waits disabled until the VEXNET gamemaster starts a match
+// false: field control off - normal driving and autonomous (practice)
+// This is only the state at boot -- the VEXNET switch on the brain screen flips it live.
+const bool VEXNET_ENABLED = false;
+
+// true:  when driver control starts, open the driver menu straight away
+// false: start on the dashboard unless DPAD-LEFT is held
+constexpr bool START_IN_DRIVER_MENU = false;
+
+static std::atomic<bool> driverMenuRequested{false};
+
+static bool driverMenuAvailable() {
+    return !pros::competition::is_disabled() && !pros::competition::is_autonomous() && fieldctl::driverAllowed();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Motor & sensor definitions
 // ─────────────────────────────────────────────────────────────────────────────
-pros::MotorGroup left_motor_group({-11, -12, -13, -14}, pros::MotorGears::green);
-pros::MotorGroup right_motor_group({1, 2, 10, 4}, pros::MotorGears::green);
-pros::MotorGroup intake({16, -18}, pros::MotorGears::green);
+pros::MotorGroup left_motor_group({-8, 9, 10, -11, 12}, pros::MotorGears::green);
+pros::MotorGroup right_motor_group({-3, 4, -5, 6, -7}, pros::MotorGears::green);
+pros::MotorGroup intake2({17, -16}, pros::MotorGears::green);
+pros::MotorGroup lift({14, -18}, pros::MotorGears::green);
+pros::Motor claw_arm(19);  // Y = forward, RIGHT = backward (see jawheadControl)
 
-pros::Motor catapult_arm(7, pros::MotorGears::red);
-pros::Motor matchloader(5, pros::MotorGears::green);
-pros::Motor descore(15, pros::MotorGears::green);
-pros::Motor arm(6, pros::MotorGears::red);
-pros::Motor gate(17, pros::MotorGears::green);
+// ADI devices on the Brain.
+pros::adi::Pneumatics lift_arm_orientation('A', false);  // RIGHT toggles it
+pros::adi::Pneumatics claw_piston('B', false);
+pros::adi::DigitalIn lift_limit_switch('D');
 
-pros::Imu imu(9);
+// What the IMU reads after the robot is turned a true 360 degrees (356.05 was measured on the debi
+// branch's robot; re-measure for this one). 360.0 = no correction.
+constexpr double INERTIAL_SCALE = 355.43;
+ScaledImu imu(21, INERTIAL_SCALE);
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
 
 // ─── LemLib Setup ───
-lemlib::Drivetrain drivetrain(&left_motor_group, &right_motor_group, 15, lemlib::Omniwheel::NEW_325, 458, 2);
-lemlib::OdomSensors sensors(nullptr, nullptr, nullptr, nullptr, &imu);
-lemlib::ControllerSettings lateral_controller(10, 0, 28, 3, 1, 100, 3, 500, 20);
-lemlib::ControllerSettings angular_controller(1.5, 0, 10, 0, 0, 0, 0, 0, 0);
+// Robot body size, inches (not used by LemLib; for reference / planner use).
+constexpr double ROBOT_WIDTH = 13.25;
+constexpr double ROBOT_LENGTH = 17.25;
+constexpr double TRACK_WIDTH = 10.744;
+constexpr double DRIVE_RPM = 450;
+// Remote Touch writes the active and previous tracking wheel diameters here, in inches.
+constexpr float VERTICAL_WHEEL_DIAMETER = 2.1087315;
+constexpr float HORIZONTAL_WHEEL_DIAMETER = 2.0869565f;
+constexpr float PREVIOUS_VERTICAL_WHEEL_DIAMETER = 2.0931906f;
+constexpr float PREVIOUS_HORIZONTAL_WHEEL_DIAMETER = 2;
+// Tracking wheel distance from the tracking centre, in signed inches.
+constexpr float VERTICAL_WHEEL_OFFSET = 0.392;
+constexpr float HORIZONTAL_WHEEL_OFFSET = 3.587;
+// Sensor turns per tracking wheel revolution.
+constexpr float VERTICAL_TRACKING_RATIO = 1;
+constexpr float HORIZONTAL_TRACKING_RATIO = 1;
+CalibratedRotation verticalRotation(1, VERTICAL_WHEEL_DIAMETER, VERTICAL_TRACKING_RATIO);
+CalibratedRotation horizontalRotation(-20, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_TRACKING_RATIO);
+lemlib::TrackingWheel verticalTracking(&verticalRotation, VERTICAL_WHEEL_DIAMETER, VERTICAL_WHEEL_OFFSET,
+                                      VERTICAL_TRACKING_RATIO);
+lemlib::TrackingWheel horizontalTracking(&horizontalRotation, HORIZONTAL_WHEEL_DIAMETER, HORIZONTAL_WHEEL_OFFSET,
+                                        HORIZONTAL_TRACKING_RATIO);
+
+// The autonomous front is opposite the manual drive orientation. Swap sides
+// and reverse their powers so translation flips while a turn keeps its sign.
+static std::vector<std::int8_t> reversedPorts(const pros::MotorGroup& group) {
+    auto ports = group.get_port_all();
+    for (auto& port : ports) port = -port;
+    return ports;
+}
+pros::MotorGroup chassisLeft(reversedPorts(right_motor_group), pros::MotorGears::green);
+pros::MotorGroup chassisRight(reversedPorts(left_motor_group), pros::MotorGears::green);
+lemlib::Drivetrain drivetrain(&chassisLeft, &chassisRight, TRACK_WIDTH, lemlib::Omniwheel::NEW_325, DRIVE_RPM, 2);
+lemlib::OdomSensors sensors(&verticalTracking, nullptr, &horizontalTracking, nullptr, &imu);
+lemlib::ControllerSettings lateral_controller(40, 0, 313, 3, 1, 100, 3, 500, 20);
+lemlib::ControllerSettings angular_controller(9.5, 0.001, 90, 0, 1, 100, 3, 500, 0);
 lemlib::ExpoDriveCurve throttle_curve(3, 10, 1.019);
 lemlib::ExpoDriveCurve steer_curve(3, 10, 1.019);
 
 lemlib::Chassis chassis(drivetrain, lateral_controller, angular_controller, sensors, &throttle_curve, &steer_curve);
 
-// ─── UI & Auton Selector State ───
-enum UITab { TAB_TEMPS, TAB_AUTON };
-UITab currentTab = TAB_TEMPS;
-
-int currentAutonIndex = 0;
-const std::vector<std::string> autonNames = {
-    "2v2 Left Red",
-    "2v2 Left Blue",
-    "2v2 Right Red",
-    "2v2 Right Blue",
-    "Skills Challenge",
-    "SkillsV1",
-    "SoloAWP_Red_Right"
-};
-
-void saveAutonSelection() {
-    FILE* usd_file = fopen("/usd/auton_selection.txt", "w");
-    if (usd_file) {
-        fprintf(usd_file, "%d", currentAutonIndex);
-        fclose(usd_file);
-    }
-}
-
-void loadAutonSelection() {
-    FILE* usd_file = fopen("/usd/auton_selection.txt", "r");
-    if (usd_file) {
-        fscanf(usd_file, "%d", &currentAutonIndex);
-        fclose(usd_file);
-        if (currentAutonIndex >= (int)autonNames.size()) currentAutonIndex = 0;
-    }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // initialize
 // ─────────────────────────────────────────────────────────────────────────────
 void initialize() {
-    loadAutonSelection();
-    
-    pros::Task catapult_control(catapultTask, nullptr, "Catapult Task");
-    pros::Task intake_control(intakeTask, nullptr, "Intake Task");
+    fieldctl::setVexnet(VEXNET_ENABLED);
+    imuLoadSavedScale(); // the inertial scale the IMU CALIBRATION page saved, if any
+    distanceStartReader();
+    driverMenuStartLink(); // the laptop window (tools/remote_touch.py) can connect from now on
 
-    catapult_arm.tare_position();
-    matchloader.tare_position();
-    descore.tare_position();
+    lift.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
 
-    // Ensure legacy LLEMU is NOT active to prevent drawing conflicts
+    // (No current limit set on the lift now -- add yours here: lift.set_current_limit_all(<mA>);)
+    // The bottom limit switch sets the encoder zero.
+    lift.set_encoder_units_all(pros::E_MOTOR_ENCODER_DEGREES);
+    startLiftLimitSwitchWatcher();
+
+    claw_arm.set_encoder_units(pros::E_MOTOR_ENCODER_DEGREES);
+    claw_arm.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);  // holds its position when Y / RIGHT are released
+    liftTuningLoad();  // lift levels / start position / motor functions, as built into the code
+    dashboard::showSplash("Calibrating IMU...", "Keep the robot still");
+    trackingCalibrationInitialize(PREVIOUS_VERTICAL_WHEEL_DIAMETER, PREVIOUS_HORIZONTAL_WHEEL_DIAMETER);
     chassis.calibrate();
 
-    matchloader.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);
-    catapult_arm.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);
-
-    // ── Cyber-HUD On-screen UI ──
-    static pros::Task screen_task([]() {
-        const int BG_DARK = 0x0A0A0F;
-        const int CARD_BG = 0x161B22;
-        const int ACCENT_CYAN = 0x00F0FF;
-        const int ACCENT_ORANGE = 0xFF8C00;
-        const int ACCENT_RED = 0xFF3131;
-        const int ACCENT_DARK_GRAY = 0x22222B;
-
-        int tempsScroll = 0;
-        int autonScroll = 0;
-
-        while (true) {
-            pros::screen_touch_status_s_t status = pros::screen::touch_status();
-            
-            // ── Input Detection ──
-            static bool wasTouched = false;
-            if (status.touch_status == pros::E_TOUCH_PRESSED && !wasTouched) {
-                // 1. Header Tab Switch
-                if (status.y < 50) {
-                    if (status.x < 240) currentTab = TAB_TEMPS;
-                    else currentTab = TAB_AUTON;
-                }
-                
-                // 2. Scroll Buttons (Far Right Column: 430 to 480)
-                if (status.x > 430) {
-                    if (status.y > 60 && status.y < 130) { // UP Arrow
-                        if (currentTab == TAB_AUTON) autonScroll += 55;
-                        else tempsScroll += 65;
-                    }
-                    else if (status.y > 140 && status.y < 210) { // DOWN Arrow
-                        if (currentTab == TAB_AUTON) autonScroll -= 55;
-                        else tempsScroll -= 65;
-                    }
-                }
-
-                // 3. Selection in Auton Tab
-                if (currentTab == TAB_AUTON && status.x < 420 && status.y > 50 && status.y < 215) {
-                    for (int i = 0; i < (int)autonNames.size(); i++) {
-                        int itemY = 60 + (i * 55) + autonScroll;
-                        if (status.y >= itemY && status.y <= itemY + 50) {
-                            currentAutonIndex = i;
-                            saveAutonSelection();
-                            break;
-                        }
-                    }
-                }
-                wasTouched = true;
-            } else if (status.touch_status == pros::E_TOUCH_RELEASED) {
-                wasTouched = false;
-            }
-
-            // Clamp Scrolling
-            if (autonScroll > 0) autonScroll = 0;
-            int maxAutonScroll = -((int)autonNames.size() * 55 - 140);
-            if (autonScroll < maxAutonScroll && maxAutonScroll < 0) autonScroll = maxAutonScroll;
-
-            if (tempsScroll > 0) tempsScroll = 0;
-            if (tempsScroll < -130) tempsScroll = -130; 
-
-            // ── RENDERING ──
-            // Clear only the content area to reduce flicker
-            pros::screen::set_pen(BG_DARK);
-            pros::screen::fill_rect(0, 0, 480, 240);
-            
-            // Subtle Grid
-            pros::screen::set_pen(0x121217);
-            for(int i=0; i<480; i+=40) pros::screen::draw_line(i, 0, i, 240);
-            for(int i=0; i<240; i+=40) pros::screen::draw_line(0, i, 480, i);
-
-            // ── Content Area Rendering (With Clipping Check) ──
-            if (currentTab == TAB_TEMPS) {
-                auto drawTechCard = [&](int x, int y, const char *name, double temp) {
-                    // Clipping: Only draw if the card is between the header (50) and footer (215)
-                    if (y + 55 < 55 || y > 215) return;
-
-                    int w = 200, h = 55;
-                    uint32_t col = (temp < 45) ? ACCENT_CYAN : (temp < 55 ? ACCENT_ORANGE : ACCENT_RED);
-
-                    pros::screen::set_pen(CARD_BG);
-                    pros::screen::fill_rect(x, y, x + w, y + h);
-                    pros::screen::set_pen(col);
-                    pros::screen::fill_rect(x, y, x + 4, y + h);
-
-                    pros::screen::set_pen(0xAAAAAA);
-                    pros::screen::print(pros::E_TEXT_SMALL, x + 12, y + 8, name);
-                    pros::screen::set_pen(col);
-                    pros::screen::print(pros::E_TEXT_MEDIUM, x + 12, y + 24, "%.1f C", temp);
-                };
-
-                int yBase = 60 + tempsScroll;
-                drawTechCard(15, yBase, "[ DRIVE_L ]", left_motor_group.get_temperature());
-                drawTechCard(220, yBase, "[ DRIVE_R ]", right_motor_group.get_temperature());
-                drawTechCard(15, yBase + 65, "[ INTAKE ]", intake.get_temperature());
-                drawTechCard(220, yBase + 65, "[ CATAPULT ]", catapult_arm.get_temperature());
-                drawTechCard(15, yBase + 130, "[ MATCHLOAD ]", matchloader.get_temperature());
-                drawTechCard(220, yBase + 130, "[ DESCORE ]", descore.get_temperature());
-                drawTechCard(15, yBase + 195, "[ ARM ]", arm.get_temperature());
-                drawTechCard(220, yBase + 195, "[ GATE ]", gate.get_temperature());
-            } else {
-                for (int i = 0; i < (int)autonNames.size(); i++) {
-                    int itemY = 60 + (i * 55) + autonScroll;
-                    
-                    // Clipping Check
-                    if (itemY + 50 < 55 || itemY > 215) continue;
-
-                    bool isSelected = (i == currentAutonIndex);
-                    pros::screen::set_pen(isSelected ? 0x1c2838 : CARD_BG);
-                    pros::screen::fill_rect(20, itemY, 420, itemY + 50);
-                    
-                    pros::screen::set_pen(isSelected ? ACCENT_ORANGE : 0x2d2d38);
-                    pros::screen::draw_rect(20, itemY, 420, itemY + 50);
-                    
-                    if(isSelected) {
-                        pros::screen::set_pen(ACCENT_ORANGE);
-                        pros::screen::fill_rect(20, itemY, 26, itemY + 50);
-                    }
-
-                    pros::screen::set_pen(isSelected ? 0xFFFFFF : 0x777777);
-                    pros::screen::print(pros::E_TEXT_MEDIUM, 45, itemY + 15, isSelected ? "> %s <" : "  %s", autonNames[i].c_str());
-                }
-            }
-
-            // ── Static Overlays (Drawn last to prevent overlap) ──
-            
-            // Header Tabs
-            pros::screen::set_pen(currentTab == TAB_TEMPS ? ACCENT_CYAN : ACCENT_DARK_GRAY);
-            pros::screen::fill_rect(5, 5, 238, 50);
-            pros::screen::set_pen(currentTab == TAB_AUTON ? ACCENT_ORANGE : ACCENT_DARK_GRAY);
-            pros::screen::fill_rect(242, 5, 475, 50);
-            
-            pros::screen::set_pen(0xFFFFFF);
-            pros::screen::print(pros::E_TEXT_SMALL, 60, 20, "SYSTEM_THERMALS");
-            pros::screen::print(pros::E_TEXT_SMALL, 305, 20, "MISSION_CONFIG");
-
-            // Scroll Buttons Sidebar
-            pros::screen::set_pen(ACCENT_DARK_GRAY);
-            pros::screen::fill_rect(435, 60, 475, 130); // Up Button
-            pros::screen::fill_rect(435, 140, 475, 210); // Down Button
-            pros::screen::set_pen(0xFFFFFF);
-            pros::screen::print(pros::E_TEXT_MEDIUM, 448, 85, "^");
-            pros::screen::print(pros::E_TEXT_MEDIUM, 448, 165, "v");
-
-            // Footer Diagnostics
-            pros::screen::set_pen(0x18181F);
-            pros::screen::fill_rect(0, 215, 480, 240);
-            pros::screen::set_pen(ACCENT_CYAN);
-            pros::screen::print(pros::E_TEXT_SMALL, 15, 222, "OS_READY // IMU: %.1f // BAT: %.0f%% // %s", 
-                                imu.get_heading(), pros::battery::get_capacity(), autonNames[currentAutonIndex].c_str());
-
-            pros::delay(35); // Slowed down slightly for smoother rendering
-        }
-    });
+    dashboard::ScreenConfig screen;
+    screen.readMotors = [](dashboard::State &s) {
+        s.leftDrive.motors = dashboard::readMotors(left_motor_group, "L");
+        s.rightDrive.motors = dashboard::readMotors(right_motor_group, "R");
+        s.centerLeft = {"LIFT", dashboard::readMotors(lift, "Lift")};
+        auto mechanisms = dashboard::readMotors(intake2, "Intake");
+        mechanisms.push_back(dashboard::readMotor(claw_arm, "CARM", "Claw Arm"));
+        s.centerRight = {"MECHANISMS", mechanisms};
+    };
+    screen.readDistance = [](char (&codes)[4]) { distanceSensorHealth(codes); };
+    // The menu keeps screen ownership while any of its tools are open.
+    screen.screenBusy = [] { return driverMenuActive.load(); };
+    screen.driverMenuAvailable = [] {
+        const bool available = driverMenuAvailable();
+        if (!available) driverMenuRequested = false;
+        return available;
+    };
+    screen.onDriverMenuTap = [] { driverMenuRequested = true; };
+    autonSelect::load(); // the routine saved on the SD card
+    screen.autons = &autonSelect::choices();
+    screen.selectedAuton = autonSelect::selected;
+    screen.selectAuton = autonSelect::select;
+    dashboard::startScreenTask(screen);
 }
 
-void opcontrol() { catapultControl(); }
-void autonomous() { runAutonomous(); }
+void opcontrol() {
+    closeMotorMonitor();
+    runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
+    driverMenuRequested = false;
+    trackingCalibrationClose();
+    // Hold DPAD-LEFT when driver control starts to open the driver menu (PID TUNING / PATH PLANNER /
+    // LIFT TUNER / TEST MOTORS / MOTOR TEMPS -- see driver_menu.cpp). With nothing held the robot
+    // just drives. Tapping DRIVE in the menu also falls through to normal driving.
+    // A single instantaneous read here misses the press almost every time -- you can only start
+    // pressing it once you see/feel driver control begin -- so poll for a short window instead.
+    bool enterMenu = START_IN_DRIVER_MENU;
+    for (int i = 0; i < 15 && !enterMenu; i++) { // ~300ms at 20ms/tick
+        if (controller.get_digital(pros::E_CONTROLLER_DIGITAL_LEFT)) {
+            enterMenu = true;
+            break;
+        }
+        pros::delay(20);
+    }
+
+    homeLiftArm();
+    if (enterMenu) {
+        driverMenuControl();
+        driverMenuRequested = false;
+    }
+    jawheadControl([] { return (driverMenuRequested.exchange(false) || motorMonitorLeaveRequested()) && driverMenuAvailable(); });
+}
+void autonomous() {
+    closeMotorMonitor();
+    planRunner::close(); // a planner run must not carry on into this
+    driverMenuRequested = false;
+    if (pros::competition::is_autonomous()) driverMenuActive = false;
+    trackingCalibrationClose();
+    homeLift();
+    runlog::begin("autonomous"); // recorded; sent to the laptop afterwards (tools/run_reports/)
+    runAutonomous();
+    runlog::end("DONE");
+}
+
+void disabled() {
+    closeMotorMonitor();
+    planRunner::close(); // a planner run must not carry on into this
+    runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
+    driverMenuRequested = false;
+    driverMenuActive = false;
+    trackingCalibrationClose();
+}

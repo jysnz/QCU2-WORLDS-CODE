@@ -1,0 +1,40 @@
+{
+  "start": [
+    -35.7,
+    -60.3,
+    46.0
+  ],
+  "blocks": [
+    {
+      "kind": "goToMatchload",
+      "matchTimeout": 0,
+      "goalTimeout": 0,
+      "x": -62.2,
+      "y": -59.9,
+      "goalX": -24,
+      "goalY": -48,
+      "goalSide": "LEFT",
+      "cycles": 1,
+      "getPinFromIntake": false,
+      "intakeWaitMs": 1000,
+      "confirmMs": 500,
+      "stopIfNoPin": false,
+      "avoidPins": false,
+      "forwards": true,
+      "lineUpIn": 10.0,
+      "backupIn": 8.0,
+      "backOffIn": 8.0,
+      "smoothMotion": true,
+      "matchSpeed": 127,
+      "goalSpeed": 127,
+      "homeAsync": false,
+      "level": "Level2",
+      "waitLift": "NO",
+      "minSpeed": 0,
+      "maxSpeed": 127,
+      "push": 3.0,
+      "timeout": 2000
+    }
+  ],
+  "waypoints": []
+}

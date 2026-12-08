@@ -1,0 +1,25 @@
+RUN REPORT  #4  ?  INCOMPLETE  0.00 s  (0 samples every 20 ms)
+WARNING: only 19 of ? lines of this recording arrived, even after asking the robot again (0 requests sent, the robot acknowledged 0). What follows is what did arrive.
+
+SENSOR CHECK: this recording has no sensor data (the robot's firmware is older than this report, or those lines never arrived).
+
+EVENTS
+    2.56 s  step  11  R 8.7V 1.9A 8:0 9:73 10:84 11:90 12:107      (-11.1, -46.8) -105.6 deg
+    3.16 s  step  11  L 4.3V 2.2A 3:6 4:9 5:8 6:5 7:22             (-13.4, -48.3) -91.7 deg
+    3.16 s  step  11  R 4.4V 2.2A 8:46 9:30 10:9 11:-24 12:10      (-13.4, -48.3) -91.7 deg
+    3.35 s  step  12  step 12 begin                                (-13.4, -48.3) -91.7 deg
+    3.35 s  step  13  step 13 begin                                (-13.4, -48.3) -91.7 deg
+    3.46 s  step  13  R -1.0V 0.0A 8:-39 9:-17 10:-35 11:-42 12:-31 (-13.4, -48.3) -91.7 deg
+    3.76 s  step  13  L 0.0V 0.0A 3:0 4:0 5:0 6:0 7:0              (-13.4, -48.3) -91.7 deg
+    3.76 s  step  13  R 0.0V 0.0A 8:0 9:0 10:0 11:0 12:0           (-13.4, -48.3) -91.7 deg
+    4.01 s  step  14  step 14 begin                                (-13.4, -48.3) -91.7 deg
+    4.06 s  step  16  R -6.0V 0.7A 8:0 9:-115 10:-54 11:-65 12:-81 (-13.4, -48.3) -91.6 deg
+    4.36 s  step  16  L -0.1V 0.0A 3:-5 4:-4 5:-5 6:0 7:0          (-11.7, -49.6) -72.9 deg
+    4.36 s  step  16  R -8.4V 1.9A 8:-20 9:-80 10:-77 11:-77 12:-83 (-11.7, -49.6) -72.9 deg
+    4.96 s  step  16  R 0.6V 1.2A 8:-6 9:-60 10:-54 11:-71 12:-72  (-3.6, -59.0) -46.8 deg
+    5.04 s  step  17  step 17 begin                                (-2.3, -60.2) -45.6 deg
+    5.04 s  step  18  step 18 begin                                (-2.3, -60.2) -45.6 deg
+    5.56 s  step  18  L 0.6V 0.0A 3:13 4:13 5:13 6:19 7:16         (-4.7, -58.0) -59.8 deg
+    5.56 s  step  18  R 7.6V 2.0A 8:0 9:55 10:60 11:72 12:64       (-4.7, -58.0) -59.8 deg
+    5.86 s  step  18  L 3.0V 0.4A 3:40 4:23 5:33 6:36 7:35         (-7.1, -54.9) -86.9 deg
+    6.46 s  step  18  L 3.8V 1.3A 3:26 4:27 5:24 6:24 7:24         (-15.0, -56.0) -92.5 deg

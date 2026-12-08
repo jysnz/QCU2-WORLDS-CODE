@@ -1,0 +1,66 @@
+RUN REPORT  #2  plan  CANCELLED  2.58 s  (130 samples every 20 ms)
+start pose (-33.9, -58.5) 40.3 deg   end pose (-33.4, -57.3) -52.7 deg
+
+SENSOR CHECK (the IMU and both rotation sensors against the drive motors, every 20 ms of the run)
+  IMU                                          LOOKS WRONG, see below
+  forward wheel (vertical rotation sensor)     ok
+  sideways wheel (horizontal rotation sensor)  LOOKS WRONG, see below
+  drive motors over the run: left 33 in, right 36 in (get_position: left -0.8, right 299.2; encoder units 1 / 2; gearing 1 / 1)
+  IMU drift correction: +0.000 deg/s at the start, +0.000 at the end; it took +0.00 deg off the heading during this run
+  turning: IMU -93.0 deg in total, drive wheels -137.1
+  driving: forward tracking wheel 7.9 in, drive motors 13.9 in; most the robot tipped 3.7 deg
+  per step:   turn IMU / wheels (deg)   forward wheel / motors (in)   slid sideways (in)   tilt (deg)
+   step 0 moveToPoint          -1.4 /   -3.1        +2.8 /   +4.0      -0.1      1.6
+   step 3 moveToPoint          +0.1 /   +3.3        -2.3 /   -4.4      +0.0      2.5
+   step 5 goToPin             -91.7 / -137.3        +2.8 /   +5.6      -4.9      3.7   <-- turn, sideways
+  LOOKS WRONG:
+   - step 5 goToPin: the IMU turned -91.7 deg but the drive wheels turned the robot about -137.3 deg (+45.6 deg apart). Either the IMU mis-read this or a wheel spun / the robot was knocked round.
+   - step 5 goToPin: odometry took 4.9 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+
+STEPS (end error = robot vs the simulator when the next step began)
+    0 moveToPoint       0.00 s + 0.46 s   end error  0.5 in   -1.5 deg
+    1 waitUntilDone     0.46 s + 0.00 s
+    2 claw              0.46 s + 0.00 s
+    3 moveToPoint       0.46 s + 0.38 s   end error  0.1 in   -1.3 deg
+    4 waitUntilDone     0.84 s + 0.00 s
+    5 goToPin           0.84 s + 1.75 s   end error  6.2 in   +2.7 deg
+
+GO TO PIN 1: pin (-48, -48), claw reach 11 in, drove 18 in from (-33.6, -58.3) in 1.75 s
+  straightness: max 1.1 in off the line (at -6 in along), final -1.0 in (+ = left)
+  heading vs the pin (deg, + = pointing right of it): start +93.5, 20 in out +93.5, 10 in out +93.5; steering reversals 0
+  IR sensor: never saw it, 0 on/off edges; claw watch did NOT fire
+  claw tip at stop         : pin is +6.5 in ahead, -1.4 in right of the tip (6.6 in away)
+  LOOKS WRONG:
+   - With 10 in to go the robot was pointing 93.5 deg right of the pin.
+   - It started the drive 93.5 deg off the pin (the turn before it did not finish square).
+   - The IR sensor never saw a pin during the approach; the claws closed on arrival, wherever the robot stopped.
+   - At the stop the claw tip was 6.5 in short of the pin.
+  trace (ms, x, y, heading, flags 1=IR 8=moving):
+   (10,-33.6,-58.29,39.0,42) (110,-33.62,-58.46,36.5,42) (210,-33.32,-58.84,28.4,42) (310,-32.96,-59.47,16.9,42) (410,-32.17,-60.14,2.0,42) (510,-31.24,-60.6,-14.5,42) (610,-30.06,-60.87,-34.7,42) (710,-28.8,-60.84,-51.9,42) (810,-28.33,-60.79,-52.7,42) (910,-28.33,-60.72,-53.3,42) (1010,-28.34,-60.75,-53.5,42) (1110,-28.33,-60.76,-53.5,34) (1210,-28.57,-60.62,-53.4,34) (1310,-29.4,-60.03,-53.4,34) (1410,-30.32,-59.34,-53.5,34) (1510,-31.25,-58.65,-53.9,34) (1610,-32.21,-57.95,-54.0,34) (1710,-33.15,-57.36,-53.2,34)
+
+EVENTS
+    0.00 s  step   0  step 0 begin                                 (-33.9, -58.5) 40.3 deg
+    0.17 s  step   0  L 5.4V 1.7A 3:35 4:32 5:33 6:36 7:37         (-33.4, -58.0) 40.1 deg
+    0.17 s  step   0  R 5.4V 1.6A 8:38 9:35 10:42 11:40 12:36      (-33.4, -58.0) 40.1 deg
+    0.46 s  step   1  step 1 begin                                 (-32.0, -56.5) 38.8 deg
+    0.46 s  step   2  step 2 begin                                 (-32.0, -56.5) 38.8 deg
+    0.46 s  step   3  step 3 begin                                 (-32.0, -56.5) 38.8 deg
+    0.47 s  step   3  L 0.9V 0.8A 3:6 4:4 5:6 6:4 7:4              (-32.0, -56.4) 38.8 deg
+    0.47 s  step   3  R 1.6V 0.8A 8:4 9:4 10:6 11:4 12:4           (-32.0, -56.4) 38.8 deg
+    0.77 s  step   3  L 0.4V 0.8A 3:-8 4:0 5:-6 6:0 7:-2           (-33.3, -57.9) 39.0 deg
+    0.77 s  step   3  R 0.3V 1.1A 8:-10 9:-12 10:-25 11:-12 12:-11 (-33.3, -57.9) 39.0 deg
+    0.84 s  step   4  step 4 begin                                 (-33.5, -58.2) 39.0 deg
+    0.84 s  step   5  step 5 begin                                 (-33.5, -58.2) 39.0 deg
+    0.84 s  step   5  pin target x=-48.0 y=-48.0 reach=11.00       (-33.5, -58.2) 39.0 deg
+    1.07 s  step   5  L -6.5V 1.9A 3:-38 4:-42 5:-39 6:-48 7:-65   (-33.2, -59.0) 26.4 deg
+    1.07 s  step   5  R 6.0V 2.0A 8:30 9:34 10:36 11:32 12:36      (-33.2, -59.0) 26.4 deg
+    1.37 s  step   5  L -8.0V 1.9A 3:-86 4:-83 5:-85 6:-84 7:-79   (-31.0, -60.7) -18.4 deg
+    1.37 s  step   5  R 7.3V 2.0A 8:50 9:43 10:59 11:60 12:63      (-31.0, -60.7) -18.4 deg
+    1.67 s  step   5  L -4.2V 0.4A 3:-79 4:-83 5:-82 6:-78 7:-79   (-28.3, -60.8) -52.5 deg
+    1.67 s  step   5  R 4.2V 0.5A 8:85 9:77 10:76 11:80 12:80      (-28.3, -60.8) -52.5 deg
+    1.97 s  step   5  L 4.8V 0.6A 3:80 4:73 5:79 6:76 7:76         (-28.3, -60.8) -53.6 deg
+    1.97 s  step   5  R 4.3V 1.2A 8:32 9:17 10:32 11:41 12:40      (-28.3, -60.8) -53.6 deg
+    2.27 s  step   5  L 3.8V 1.4A 3:43 4:42 5:34 6:19 7:40         (-30.5, -59.2) -53.6 deg
+    2.27 s  step   5  R 4.7V 1.3A 8:45 9:28 10:26 11:39 12:37      (-30.5, -59.2) -53.6 deg
+    2.55 s  step   5  pin drive ended seen=0 6.6 in from the stop  -4.5 deg o (-33.1, -57.4) -53.2 deg
+    2.56 s  step   5  cancelled                                    (-33.2, -57.3) -53.1 deg

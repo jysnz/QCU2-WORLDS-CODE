@@ -1,0 +1,76 @@
+RUN REPORT  #1  plan  DONE  4.62 s  (231 samples every 20 ms)
+start pose (0.4, -57.5) 0.1 deg   end pose (-12.1, -47.6) -92.4 deg
+
+SENSOR CHECK (the IMU and both rotation sensors against the drive motors, every 20 ms of the run)
+  IMU                                          LOOKS WRONG, see below
+  forward wheel (vertical rotation sensor)     ok
+  sideways wheel (horizontal rotation sensor)  ok
+  drive motors over the run: left 56 in, right 78 in (get_position: left -1.5, right -813.2; encoder units 1 / 2; gearing 1 / 1)
+  IMU drift correction: +0.000 deg/s at the start, +0.000 at the end; it took +0.00 deg off the heading during this run
+  standing still: 0.3 s in total, the heading moved -0.02 deg (should be 0)
+  turning: IMU -92.5 deg in total, drive wheels -77.3
+  driving: forward tracking wheel 45.4 in, drive motors 55.7 in; most the robot tipped 3.4 deg
+  per step:   turn IMU / wheels (deg)   forward wheel / motors (in)   slid sideways (in)   tilt (deg)
+   step 1 moveToPoint          +0.2 /   -4.3        -5.5 /   -8.1      -0.1      3.4
+   step 3 moveToPoint          -4.7 /  +16.2       +16.1 /  +17.1      -0.4      3.2
+   step 5 turnToHeading       -84.4 / -127.0        -5.8 /   -5.3      -3.0      2.5   <-- turn
+   step 7 moveToPoint          -4.2 /  +40.1       +18.0 /  +24.8      -0.5      2.7   <-- turn
+  LOOKS WRONG:
+   - step 5 turnToHeading: the IMU turned -84.4 deg but the drive wheels turned the robot about -127.0 deg (+42.7 deg apart). Either the IMU mis-read this or a wheel spun / the robot was knocked round.
+   - step 7 moveToPoint: the IMU turned -4.2 deg but the drive wheels turned the robot about +40.1 deg (-44.3 deg apart). Either the IMU mis-read this or a wheel spun / the robot was knocked round.
+
+STEPS (end error = robot vs the simulator when the next step began)
+    0 liftToLevel       0.00 s + 0.00 s
+    1 moveToPoint       0.00 s + 0.55 s   end error  0.5 in   +0.3 deg
+    2 waitUntilDone     0.55 s + 0.00 s
+    3 moveToPoint       0.55 s + 1.13 s   end error  0.1 in   -4.3 deg
+    4 waitUntilDone     1.69 s + 0.00 s
+    5 turnToHeading     1.69 s + 1.11 s   end error  5.9 in   +1.1 deg
+    6 waitUntilDone     2.80 s + 0.00 s
+    7 moveToPoint       2.80 s + 1.13 s   end error  0.3 in   -1.3 deg
+    8 waitUntilDone     3.93 s + 0.00 s
+    9 liftToLevel       3.93 s + 0.66 s
+   10 claw              4.59 s + 0.03 s
+
+EVENTS
+    0.00 s  step   0  step 0 begin                                 (0.4, -57.5) 0.1 deg
+    0.00 s  step   1  step 1 begin                                 (0.4, -57.5) 0.1 deg
+    0.29 s  step   1  L -5.4V 1.1A 3:-65 4:-63 5:-63 6:-63 7:-61   (0.5, -59.3) -0.4 deg
+    0.29 s  step   1  R -5.5V 1.1A 8:-27 9:-66 10:-64 11:-62 12:-63 (0.5, -59.3) -0.4 deg
+    0.55 s  step   2  step 2 begin                                 (0.6, -63.0) 0.4 deg
+    0.55 s  step   3  step 3 begin                                 (0.6, -63.0) 0.4 deg
+    0.59 s  step   3  L 1.5V 1.0A 3:16 4:0 5:0 6:0 7:-9            (0.5, -62.9) 0.4 deg
+    0.59 s  step   3  R 5.2V 0.6A 8:0 9:80 10:71 11:80 12:75       (0.5, -62.9) 0.4 deg
+    0.90 s  step   3  L 4.4V 1.4A 3:48 4:59 5:60 6:58 7:42         (0.7, -59.3) -1.2 deg
+    0.90 s  step   3  R 4.6V 1.4A 8:0 9:18 10:20 11:44 12:31       (0.7, -59.3) -1.2 deg
+    1.20 s  step   3  L 8.1V 2.0A 3:65 4:59 5:88 6:141 7:89        (0.6, -53.0) -2.4 deg
+    1.20 s  step   3  R 8.9V 1.9A 8:-3 9:90 10:81 11:96 12:113     (0.6, -53.0) -2.4 deg
+    1.50 s  step   3  L -4.1V 1.3A 3:4 4:13 5:-61 6:-57 7:-51      (0.3, -46.5) -3.6 deg
+    1.50 s  step   3  R -3.2V 1.8A 8:0 9:0 10:-16 11:-44 12:-8     (0.3, -46.5) -3.6 deg
+    1.69 s  step   4  step 4 begin                                 (0.4, -46.9) -4.3 deg
+    1.69 s  step   5  step 5 begin                                 (0.4, -46.9) -4.3 deg
+    1.79 s  step   5  L -6.9V 2.1A 3:-54 4:-52 5:-50 6:-60 7:-56   (0.7, -48.1) -7.1 deg
+    1.79 s  step   5  R 6.2V 2.2A 8:0 9:31 10:94 11:50 12:29       (0.7, -48.1) -7.1 deg
+    2.10 s  step   5  L -8.8V 1.9A 3:-102 4:-104 5:-101 6:-98 7:-100 (3.4, -49.8) -55.4 deg
+    2.10 s  step   5  R 6.3V 2.0A 8:0 9:40 10:43 11:28 12:38       (3.4, -49.8) -55.4 deg
+    2.40 s  step   5  L -2.6V 0.3A 3:-54 4:-56 5:-55 6:-55 7:-54   (5.8, -49.3) -88.0 deg
+    2.40 s  step   5  R 2.7V 0.3A 8:-5 9:55 10:55 11:59 12:57      (5.8, -49.3) -88.0 deg
+    2.69 s  step   5  L -1.4V 0.7A 3:0 4:0 5:0 6:0 7:0             (5.8, -49.3) -88.7 deg
+    2.69 s  step   5  R 1.4V 0.7A 8:0 9:0 10:0 11:3 12:0           (5.8, -49.3) -88.7 deg
+    2.80 s  step   6  step 6 begin                                 (5.8, -49.3) -88.7 deg
+    2.80 s  step   7  step 7 begin                                 (5.8, -49.3) -88.7 deg
+    3.00 s  step   7  L 5.4V 1.5A 3:38 4:64 5:17 6:47 7:22         (4.7, -49.2) -87.7 deg
+    3.00 s  step   7  R 4.3V 1.1A 8:0 9:17 10:41 11:26 12:30       (4.7, -49.2) -87.7 deg
+    3.29 s  step   7  L 5.4V 1.3A 3:64 4:54 5:64 6:51 7:73         (-1.0, -48.8) -85.3 deg
+    3.29 s  step   7  R 6.3V 0.9A 8:0 9:77 10:106 11:71 12:73      (-1.0, -48.8) -85.3 deg
+    3.60 s  step   7  L 7.9V 1.3A 3:127 4:131 5:89 6:120 7:104     (-8.6, -48.1) -85.4 deg
+    3.60 s  step   7  R 7.3V 1.0A 8:0 9:136 10:94 11:93 12:106     (-8.6, -48.1) -85.4 deg
+    3.90 s  step   7  L 3.3V 2.6A 3:32 4:45 5:9 6:12 7:64          (-12.1, -47.5) -93.0 deg
+    3.90 s  step   7  R 2.9V 3.6A 8:0 9:12 10:0 11:6 12:38         (-12.1, -47.5) -93.0 deg
+    3.93 s  step   8  step 8 begin                                 (-12.2, -47.5) -92.9 deg
+    3.93 s  step   9  step 9 begin                                 (-12.2, -47.5) -92.9 deg
+    4.20 s  step   9  L 0.0V 0.0A 3:0 4:0 5:0 6:0 7:-6             (-12.1, -47.6) -92.4 deg
+    4.20 s  step   9  R 0.0V 0.0A 8:0 9:0 10:-5 11:0 12:0          (-12.1, -47.6) -92.4 deg
+    4.50 s  step   9  L 0.0V 0.0A 3:0 4:0 5:0 6:0 7:0              (-12.1, -47.6) -92.4 deg
+    4.50 s  step   9  R 0.0V 0.0A 8:0 9:0 10:0 11:0 12:0           (-12.1, -47.6) -92.4 deg
+    4.59 s  step  10  step 10 begin                                (-12.1, -47.6) -92.5 deg
