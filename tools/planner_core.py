@@ -1192,55 +1192,6 @@ def _levels_text(b):
     return levels[0] if len(set(levels)) == 1 else ">".join(levels)
 
 
-# ── odomReset: where the wall sensors are mounted and where they point ──────────
-# Only the left and the back sensor are drawn. Measured from the robot's tracking centre (the odometry point),
-# in inches. The left sensor looks straight out of the robot's left side, on its centre line. The back sensor
-# looks straight out of the back, 60 mm in from the back edge. Edit these to match the robot.
-ODOM_SENSOR_BACK_IN = 60 / 25.4        # back sensor: how far in front of the back edge it sits
-ODOM_SENSOR_RANGE_IN = 1200 / 25.4     # a VL53L0X reads out to about 1.2 m
-# (name, block param that switches it on, where it sits on the robot, aim relative to the heading)
-# The block has no flag of its own for the back sensor yet, so odomFront (the end-wall sensor) switches it.
-ODOM_SENSORS = (
-    ("L", "odomLeft", "left", -90.0),
-    ("B", "odomFront", "back", 180.0),
-)
-
-
-def odom_sensor_rays(pose, b, front_edge, width, half=FIELD_IN / 2, back_edge=None):
-    """The wall sensors an odomReset block uses, as the lines they measure along. pose is (x, y, heading in
-    degrees, 0 = +y) where the robot stands when the block runs; front_edge, back_edge (default: the same as
-    the front) and width are the robot's dimensions in inches. Returns
-    [(name, (sensor x, y), (wall hit x, y), length in), ...]: the line runs from where the sensor is mounted
-    to the wall it points at."""
-    x, y, th = pose
-    back_edge = front_edge if back_edge is None else back_edge
-    rays = []
-    for name, param, where, aim in ODOM_SENSORS:
-        if b.get(param, "YES") != "YES":
-            continue
-        r = math.radians(th)
-        ahead, across = (math.sin(r), math.cos(r)), (math.cos(r), -math.sin(r))
-        a, s = (0.0, -width / 2.0) if where == "left" else (-(back_edge - ODOM_SENSOR_BACK_IN), 0.0)
-        sx, sy = x + ahead[0] * a + across[0] * s, y + ahead[1] * a + across[1] * s
-        d = math.radians(th + aim)
-        dx, dy = math.sin(d), math.cos(d)
-        hits = [(half - c) / v if v > 1e-9 else (-half - c) / v
-                for c, v in ((sx, dx), (sy, dy)) if abs(v) > 1e-9]
-        t = min((h for h in hits if h >= 0), default=None)
-        if t is not None:
-            rays.append((name, (sx, sy), (sx + dx * t, sy + dy * t), t))
-    return rays
-
-
-def odom_reset_rows(b):
-    """The odomReset block's parameters as (label, value) lines, as the parameter panel names them, for the map's
-    info card. The sensor the map draws as B (the back one) is switched by the front flag."""
-    on = lambda name: b.get(name, "YES")
-    return [("front / back sensor", on("odomFront")), ("left sensor", on("odomLeft")),
-            ("right sensor", on("odomRight")), ("max correction", f"{b.get('maxCorrection', 4.0):g} in"),
-            ("fix heading", on("odomHeading"))]
-
-
 def block_summary(b):
     k = b["kind"]
     if k == "wait":

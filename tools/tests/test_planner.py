@@ -2317,37 +2317,6 @@ class ClawArmAngle(unittest.TestCase):
         self.assertEqual(pc.block_code(b), "clawArmRunAngle(0.0, false, 2000);")
 
 
-class OdomSensorRays(unittest.TestCase):
-    def rays(self, pose, **flags):
-        block = B("odomReset", **flags)
-        return {name: (a, h, t) for name, a, h, t in pc.odom_sensor_rays(pose, block, 8.5, 13.0, back_edge=9.0)}
-
-    def test_only_the_left_and_back_sensors_are_drawn(self):
-        self.assertEqual(sorted(self.rays((0.0, 0.0, 0.0))), ["B", "L"])
-
-    def test_each_sensor_runs_from_its_mount_to_the_wall_it_faces(self):
-        rays = self.rays((0.0, 0.0, 0.0))
-        r6 = lambda p: tuple(round(v, 6) for v in p)
-        self.assertEqual(r6(rays["L"][0]), (-6.5, 0.0))                       # left side of the robot
-        self.assertEqual(r6(rays["L"][1]), (-72.0, 0.0))                      # the left wall
-        self.assertEqual(r6(rays["B"][0]), (0.0, round(-(9.0 - pc.ODOM_SENSOR_BACK_IN), 6)))  # in from the back edge
-        self.assertEqual(r6(rays["B"][1]), (0.0, -72.0))                      # the wall behind it
-
-    def test_the_lines_turn_with_the_robot(self):
-        rays = self.rays((0.0, 0.0, 90.0))      # facing +x: left is +y, behind is -x
-        self.assertAlmostEqual(rays["L"][1][1], 72.0)
-        self.assertAlmostEqual(rays["B"][1][0], -72.0)
-
-    def test_the_info_card_lists_the_blocks_parameters(self):
-        rows = pc.odom_reset_rows(B("odomReset", odomRight="NO", maxCorrection=3.5, odomHeading="NO"))
-        self.assertEqual(rows, [("front / back sensor", "YES"), ("left sensor", "YES"), ("right sensor", "NO"),
-                                ("max correction", "3.5 in"), ("fix heading", "NO")])
-
-    def test_a_sensor_the_block_switches_off_is_not_drawn(self):
-        self.assertEqual(list(self.rays((0.0, 0.0, 0.0), odomLeft="NO")), ["B"])
-        self.assertEqual(list(self.rays((0.0, 0.0, 0.0), odomFront="NO")), ["L"])
-
-
 if __name__ == "__main__":
     unittest.main()
 
