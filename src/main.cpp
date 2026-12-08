@@ -4,6 +4,7 @@
 #include "plan_runner.hpp"
 #include "driver_menu.hpp"
 #include "distance_diag.hpp"
+#include "imu_calibration.hpp"
 #include "fieldctl/fieldctl.hpp"
 #include "functions.hpp"
 #include "lift_tuning.hpp"
@@ -110,6 +111,7 @@ lemlib::Chassis chassis(drivetrain, lateral_controller, angular_controller, sens
 // ─────────────────────────────────────────────────────────────────────────────
 void initialize() {
     fieldctl::setVexnet(VEXNET_ENABLED);
+    imuLoadSavedScale(); // the inertial scale the IMU CALIBRATION page saved, if any
     distanceStartReader();
     driverMenuStartLink(); // the laptop window (tools/remote_touch.py) can connect from now on
 

@@ -19,7 +19,8 @@ DISTANCE = {
     "F": ("fault", "Sensor missing"), "X": ("fault", "No ESP32 link"),
     "B": ("fault", "Invalid ESP32 frames"), "S": ("fault", "Distance data stale"),
 }
-DISTANCE_SENSORS = ("Distance sensor 1 · VL53L0X", "Distance sensor 2 · VL53L0X", "Distance sensor 3 · VL53L0X")
+# Named as the brain's DISTANCE page names them (SENSOR 1 to 3), with the chip they are.
+DISTANCE_SENSORS = ("SENSOR 1 · VL53L0X", "SENSOR 2 · VL53L0X", "SENSOR 3 · VL53L0X")
 WARM_C, HOT_C = 45, 55  # the brain's thermal dashboard bands: V5 motors cut their own power at 55 C
 
 

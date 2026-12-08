@@ -11,7 +11,7 @@
 //   [ DRIVE ]       [ PID TUNING ]    [ PATH PLANNER ]
 //   [ CODE PLANNER ][ TEST MOTORS ]   [ LIFT TUNER ]
 //   [ MOTOR MONITOR][ MOTOR TEMPS ]   [ DISTANCE ]
-//   [ ODOM SETUP ]
+//   [ ODOM SETUP ]    [ IMU CALIBRATION ]
 //
 //   DRIVE         closes the menu; driver control carries on normally.
 //   PID TUNING    the on-robot LemLib PID tuner (see pid_tuner.hpp).
@@ -25,6 +25,9 @@
 //   MOTOR TEMPS   live temperature of every motor.
 //   DISTANCE      checks the VL53L0X distance sensor (see distance_diag.hpp): is it working, what does
 //                 it read, and a calibration offset.
+//   ODOM SETUP    live pose + tracker readout, and wheel / spin calibration (see odom_setup.hpp).
+//   IMU CALIBRATION  shows the IMU heading; START spins the robot 10 turns and measures the inertial scale
+//                 (see imu_calibration.hpp).
 //
 // LEAVING A TOOL: PID TUNING, PATH PLANNER and LIFT TUNER own the whole screen
 // and the controller. To get back to this menu, press and HOLD the top-right

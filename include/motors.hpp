@@ -37,6 +37,8 @@ public:
     return h < 0 ? h + 360.0 : h; // scaling can push a reading outside 0..360
   }
   double rawRotation() const { return pros::Imu::get_rotation(); } // unscaled, for calibration
+  double getScale() const { return scale; }
+  void setScale(double newScale) { scale = newScale; } // IMU CALIBRATION page, and the saved value at start-up
 };
 extern ScaledImu imu;
 extern CalibratedRotation verticalRotation;

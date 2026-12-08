@@ -13,6 +13,7 @@
 #include "fieldctl/fieldctl.hpp"
 #include "lift_tuning.hpp"
 #include "motors.hpp"
+#include "imu_calibration.hpp"
 #include "odom_setup.hpp"
 #include "pid_tuner.hpp"
 #include "laptop_plan.hpp"
@@ -324,7 +325,7 @@ struct Item {
     const char *label;
     const char *sub;
 };
-enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_CODE, ITEM_TEST, ITEM_LIFT, ITEM_MONITOR, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_COUNT };
+enum { ITEM_DRIVE, ITEM_PID, ITEM_PLANNER, ITEM_CODE, ITEM_TEST, ITEM_LIFT, ITEM_MONITOR, ITEM_TEMPS, ITEM_DISTANCE, ITEM_ODOM, ITEM_IMU, ITEM_COUNT };
 const Item kItems[ITEM_COUNT] = {
     {"DRIVE", "joystick driving"},
     {"PID TUNING", "angular + lateral"},
@@ -336,6 +337,7 @@ const Item kItems[ITEM_COUNT] = {
     {"MOTOR TEMPS", "every motor, live"},
     {"DISTANCE", "sensor check + calibrate"},
     {"ODOM SETUP", "pose, trackers, calibrate"},
+    {"IMU CALIBRATION", "heading + inertial scale"},
 };
 const int kGridX0 = 15, kGridX1 = 465, kGridY0 = 58, kRowH = 37, kGap = 3, kCols = 3; // 4 rows above the footer
 
@@ -745,6 +747,7 @@ void driverMenuControl() {
                     case ITEM_LIFT: runTool("LIFT", liftTunerControl); break;
                     case ITEM_DISTANCE: runTool("DISTANCE", distanceDiagControl); break;
                     case ITEM_ODOM: runTool("ODOM", odomSetupControl); break;
+                    case ITEM_IMU: runTool("IMU", imuCalibrationControl); break;
                     case ITEM_TEST: screen = Screen::TEST_CONFIRM; break;
                     case ITEM_TEMPS: screen = Screen::TEMPS; break;
                     }
