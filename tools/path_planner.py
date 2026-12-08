@@ -2520,7 +2520,8 @@ class PlannerWindow(tk.Toplevel):
             claw = self.frontEdge() if self.clawSideVar.get() != "BACK" else -self.backEdge()
             self._drawRobotBoxAt(pose[0], pose[1], pose[2], claw, tag="odomrays", outline=PATH_GREEN)
         for name, (sx, sy), (hx, hy), length in odom_sensor_rays(pose, b, self.frontEdge(),
-                                                                   self.robotSize()[1]):
+                                                                   self.robotSize()[1],
+                                                                   back_edge=self.backEdge()):
             seen = length <= ODOM_SENSOR_RANGE_IN
             col = "#4DD2FF" if seen else "#FF4D6A"
             (x0, y0), (x1, y1) = self.toMap(sx, sy), self.toMap(hx, hy)
