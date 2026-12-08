@@ -2519,6 +2519,8 @@ class PlannerWindow(tk.Toplevel):
         if selected:
             claw = self.frontEdge() if self.clawSideVar.get() != "BACK" else -self.backEdge()
             self._drawRobotBoxAt(pose[0], pose[1], pose[2], claw, tag="odomrays", outline=PATH_GREEN)
+        if selected:
+            self.drawOdomInfoCard(b, pose)
         for name, (sx, sy), (hx, hy), length in odom_sensor_rays(pose, b, self.frontEdge(),
                                                                    self.robotSize()[1],
                                                                    back_edge=self.backEdge()):
@@ -2531,6 +2533,25 @@ class PlannerWindow(tk.Toplevel):
             text = f"{name} {length:.1f} in" if seen else f"{name} out of range"
             c.create_text((x0 + x1) / 2, (y0 + y1) / 2 - 9, text=text, fill=col,
                           font=("Segoe UI", 8, "bold"), tags="odomrays")
+
+    def drawOdomInfoCard(self, b, pose):
+        """The selected odomReset block's parameters in a small card beside the robot, so they can be read without
+        opening the parameter panel. It goes on the side of the robot with more room."""
+        c = self.map
+        rows = odom_reset_rows(b)
+        px, py = self.toMap(pose[0], pose[1])
+        reach = max(self.frontEdge(), self.backEdge(), self.robotSize()[1] / 2.0) * self.ppi + 12
+        w, h = 214, 22 + 16 * len(rows)
+        x0 = px + reach if px + reach + w < c.winfo_width() - 6 else px - reach - w
+        y0 = min(max(py - h / 2, 6), max(6, c.winfo_height() - h - 6))
+        c.create_rectangle(x0, y0, x0 + w, y0 + h, fill="#0f1116", outline=PATH_GREEN, tags="odomrays")
+        c.create_text(x0 + 8, y0 + 11, text="ODOM RESET", anchor="w", fill=PATH_GREEN,
+                      font=("Segoe UI", 9, "bold"), tags="odomrays")
+        for i, (label, value) in enumerate(rows):
+            y = y0 + 30 + 16 * i
+            c.create_text(x0 + 8, y, text=label, anchor="w", fill=MUTED, font=("Segoe UI", 9), tags="odomrays")
+            c.create_text(x0 + w - 8, y, text=value, anchor="e", fill="#ffffff" if value != "NO" else "#FF4D6A",
+                          font=("Segoe UI", 9, "bold"), tags="odomrays")
 
     # -- mouse path editor --
     def spacing(self):

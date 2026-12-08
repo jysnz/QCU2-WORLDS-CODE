@@ -1232,6 +1232,15 @@ def odom_sensor_rays(pose, b, front_edge, width, half=FIELD_IN / 2, back_edge=No
     return rays
 
 
+def odom_reset_rows(b):
+    """The odomReset block's parameters as (label, value) lines, as the parameter panel names them, for the map's
+    info card. The sensor the map draws as B (the back one) is switched by the front flag."""
+    on = lambda name: b.get(name, "YES")
+    return [("front / back sensor", on("odomFront")), ("left sensor", on("odomLeft")),
+            ("right sensor", on("odomRight")), ("max correction", f"{b.get('maxCorrection', 4.0):g} in"),
+            ("fix heading", on("odomHeading"))]
+
+
 def block_summary(b):
     k = b["kind"]
     if k == "wait":

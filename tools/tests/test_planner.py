@@ -2338,6 +2338,11 @@ class OdomSensorRays(unittest.TestCase):
         self.assertAlmostEqual(rays["L"][1][1], 72.0)
         self.assertAlmostEqual(rays["B"][1][0], -72.0)
 
+    def test_the_info_card_lists_the_blocks_parameters(self):
+        rows = pc.odom_reset_rows(B("odomReset", odomRight="NO", maxCorrection=3.5, odomHeading="NO"))
+        self.assertEqual(rows, [("front / back sensor", "YES"), ("left sensor", "YES"), ("right sensor", "NO"),
+                                ("max correction", "3.5 in"), ("fix heading", "NO")])
+
     def test_a_sensor_the_block_switches_off_is_not_drawn(self):
         self.assertEqual(list(self.rays((0.0, 0.0, 0.0), odomLeft="NO")), ["B"])
         self.assertEqual(list(self.rays((0.0, 0.0, 0.0), odomFront="NO")), ["L"])
