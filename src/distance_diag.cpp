@@ -384,6 +384,17 @@ char distanceHealth() {
     return data.filtered[0] == VALUE_NO_TARGET ? 'O' : 'G';
 }
 
+void distanceSensorHealth(char (&codes)[4]) {
+    const auto data = snapshot();
+    char link = 0; // a fault of the whole chain, the same for every sensor
+    if (data.portError || !data.bytes) link = 'X';
+    else if (!data.frames) link = 'B';
+    else if (pros::millis() - data.lastFrameMs > 300) link = 'S';
+    for (int i = 0; i < SLOTS; i++)
+        codes[i] = link ? link : data.filtered[i] == VALUE_SENSOR_ERROR ? 'F' : data.filtered[i] == VALUE_NO_TARGET ? 'O' : 'G';
+    codes[SLOTS] = '\0';
+}
+
 int distanceReadMm(int sensor, int maxAgeMs) {
     if (sensor < 0 || sensor >= SLOTS) return VALUE_SENSOR_ERROR;
     Link L = snapshot();

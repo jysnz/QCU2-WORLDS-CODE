@@ -84,6 +84,7 @@ void startScreenTask(ScreenConfig config) {
         int lastAuton = -1;
         int lastAutonSave = AUTON_UNCHANGED;
         std::string lastStressKey;
+        std::string lastDistance; // codes of the three distance sensors, "" when the card is hidden
         std::vector<int> lastTemps; // rounded to nearest 0.5C so tiny sensor jitter doesn't trigger redraws
         uint32_t lastTelemetryRedraw = 0;
         const uint32_t TELEMETRY_REDRAW_INTERVAL_MS = 250;
@@ -143,6 +144,10 @@ void startScreenTask(ScreenConfig config) {
             state.battery = (int)pros::battery::get_capacity();
             state.vexnet = fieldctl::vexnet();
             state.showDriverMenu = driverMenuAvailable;
+            if (cfg.readDistance && driverMenuAvailable) {
+                cfg.readDistance(state.distance);
+                state.showDistance = true;
+            }
             state.fieldMode = !state.vexnet               ? PRACTICE
                               : !fieldctl::engaged()      ? WAITING
                               : fieldctl::driverAllowed() ? DRIVER
@@ -204,7 +209,8 @@ void startScreenTask(ScreenConfig config) {
                                       stressModalOpen != lastStressModalOpen || stressKey != lastStressKey ||
                                       autonPickerOpen != lastPickerOpen || state.selectedAuton != lastAuton ||
                                       autonSave != lastAutonSave;
-            bool telemetryChanged = state.battery != lastBattery || tempsNow != lastTemps;
+            const std::string distanceNow = state.showDistance ? state.distance : "";
+            bool telemetryChanged = state.battery != lastBattery || tempsNow != lastTemps || distanceNow != lastDistance;
             bool telemetryDue = telemetryChanged && (nowMs - lastTelemetryRedraw >= TELEMETRY_REDRAW_INTERVAL_MS);
 
             if (!interactiveChanged && !telemetryDue) {
@@ -218,6 +224,7 @@ void startScreenTask(ScreenConfig config) {
             // Update dirty-tracking snapshot
             lastBattery = state.battery;
             lastTemps = tempsNow;
+            lastDistance = distanceNow;
             lastFieldMode = state.fieldMode;
             lastVexnet = state.vexnet;
             lastDriverMenuAvailable = driverMenuAvailable;

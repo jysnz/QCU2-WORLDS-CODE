@@ -19,6 +19,8 @@ DISTANCE = {
     "F": ("fault", "Sensor missing"), "X": ("fault", "No ESP32 link"),
     "B": ("fault", "Invalid ESP32 frames"), "S": ("fault", "Distance data stale"),
 }
+DISTANCE_SENSORS = ("Distance sensor 1 · VL53L0X", "Distance sensor 2 · VL53L0X", "Distance sensor 3 · VL53L0X")
+WARM_C, HOT_C = 45, 55  # the brain's thermal dashboard bands: V5 motors cut their own power at 55 C
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,8 @@ class Sample:
     battery: int
     mechanisms: str
     motors: tuple
+    distances: str = ""   # one code per distance sensor (see DISTANCE); "" from older firmware
+    temps: tuple = ()     # degrees C per motor, in `motors` order; -1 = no answer
 
 
 def parse_sample(line):
@@ -37,9 +41,9 @@ def parse_sample(line):
     if not re.fullmatch(r"[0-9A-F]{2}", checksum) or sum(map(ord, payload)) % 256 != int(checksum, 16):
         return None
     fields = payload.split("|")
-    if len(fields) != 8 or fields[0] != "HEALTH":
+    if len(fields) not in (8, 10) or fields[0] != "HEALTH":
         return None
-    _, stamp, mode, odom, distance, battery, mechanisms, groups = fields
+    _, stamp, mode, odom, distance, battery, mechanisms, groups, *extra = fields
     if not (re.fullmatch(r"[0-9]{1,10}", stamp) and mode in ("A", "P")
             and re.fullmatch(r"[GCF][GF]{3}", odom) and distance in DISTANCE
             and re.fullmatch(r"-1|[0-9]{1,3}", battery) and int(battery) <= 100
@@ -59,7 +63,15 @@ def parse_sample(line):
                 return None
             ports.add(port)
             motors.append((name, port, code))
-    return Sample(int(stamp), mode, odom, distance, int(battery), mechanisms, tuple(motors))
+    distances, temps = "", ()
+    if extra:
+        distances, temp_text = extra
+        found = [item for group in temp_text.split("#") for item in group.split(";")]
+        if (not re.fullmatch(r"[GOFSBX]{3}", distances) or len(found) != len(motors)
+                or not all(re.fullmatch(r"-1|[0-9]{1,3}", item) for item in found)):
+            return None
+        temps = tuple(int(item) for item in found)
+    return Sample(int(stamp), mode, odom, distance, int(battery), mechanisms, tuple(motors), distances, temps)
 
 
 def component_rows(sample, stale, legacy_odom, pin_enabled):
@@ -73,10 +85,17 @@ def component_rows(sample, stale, legacy_odom, pin_enabled):
         rows.append((name, *(reading if live else missing)))
 
     add("Odometry pose", ("ok", "Valid") if live and live.odom[3] == "G" else ("fault", "Invalid pose"))
-    if pin_enabled or (live and live.mode == "A"):
-        add("Claw distance · VL53L0X", DISTANCE[live.distance] if live else missing)
+    if live and live.distances:
+        readings = [DISTANCE[code] for code in live.distances]
+        names = DISTANCE_SENSORS
     else:
-        rows.append(("Claw distance · VL53L0X", "info", "Disabled in planner"))
+        readings = [DISTANCE[live.distance] if live else missing]
+        names = ("Claw distance · VL53L0X",)
+    for name, reading in zip(names, readings):
+        if pin_enabled or (live and live.mode == "A"):
+            add(name, reading)
+        else:
+            rows.append((name, "info", "Disabled in planner"))
     pct = live.battery if live else -1
     add("Brain battery", ("fault", "Read error") if pct < 0 else
         ("warning" if pct <= 25 else "ok", f"{pct}% charge"))
@@ -87,8 +106,14 @@ def component_rows(sample, stale, legacy_odom, pin_enabled):
     for name, value in (("Lift orientation · ADI A", orient), ("Claw piston · ADI B", claw)):
         add(name, ("info", "Extend command" if value == "1" else "Retract command"))
     if sample:
-        for name, port, code in sample.motors:
-            add(f"{name} · port {port}", MOTORS[code])
+        temps = sample.temps or (None,) * len(sample.motors)
+        for (name, port, code), temp in zip(sample.motors, temps):
+            level, text = MOTORS[code]
+            if temp is not None and temp >= 0 and code != "X":
+                if level == "ok" and temp >= WARM_C:
+                    level = "warning"
+                text = f"{text} · {temp}°C"
+            add(f"{name} · port {port}", (level, text))
     else:
         rows.extend((name, *missing) for name in GROUPS)
     return sorted(rows, key=lambda row: {"fault": 0, "warning": 1}.get(row[1], 2))

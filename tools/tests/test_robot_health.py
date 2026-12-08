@@ -39,3 +39,25 @@ class RobotHealthTests(unittest.TestCase):
         self.assertIsNone(parse_sample(frame(self.payload).replace("19X", "19G")))
         for bad in ("", self.payload[:-1], self.payload.replace("4R", "3R"), self.payload.replace("GFGG", "GGG")):
             self.assertIsNone(parse_sample(frame(bad)))
+
+    # The newer firmware adds one distance code per VL53L0X and a temperature per motor.
+    full = payload + "|GOF|40;47#58#33#31#-1"
+
+    def test_shows_every_motor_temperature_and_all_three_distance_sensors(self):
+        rows = component_rows(parse_sample(frame(self.full)), False, "UUU", True)
+        self.assertIn(("Left drive · port 3", "ok", "Turning · 40°C"), rows)
+        self.assertIn(("Left drive · port 4", "warning", "Powered, near zero RPM · 47°C"), rows)
+        self.assertIn(("Right drive · port 8", "fault", "Over temperature · 58°C"), rows)
+        self.assertIn(("Claw arm motor · port 19", "fault", "No motor response"), rows)   # no temperature
+        self.assertIn(("Distance sensor 1 · VL53L0X", "ok", "Target detected"), rows)
+        self.assertIn(("Distance sensor 2 · VL53L0X", "ok", "No target in range"), rows)
+        self.assertIn(("Distance sensor 3 · VL53L0X", "fault", "Sensor missing"), rows)
+
+    def test_a_warm_running_motor_warns_but_a_cool_one_does_not(self):
+        rows = component_rows(parse_sample(frame(self.full.replace("40;47", "44;45"))), False, "UUU", True)
+        self.assertIn(("Left drive · port 3", "ok", "Turning · 44°C"), rows)
+        self.assertIn(("Left drive · port 4", "warning", "Powered, near zero RPM · 45°C"), rows)
+
+    def test_temperatures_must_match_the_motors(self):
+        self.assertIsNone(parse_sample(frame(self.payload + "|GOF|40;47#58#33#31")))   # one motor short
+        self.assertIsNone(parse_sample(frame(self.payload + "|GOZ|40;47#58#33#31#-1")))  # bad sensor code

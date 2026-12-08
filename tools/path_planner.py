@@ -2495,6 +2495,29 @@ class PlannerWindow(tk.Toplevel):
                                outline=PATH_GREEN if sel else "#7a7a7a", width=2 if sel else 1)
             c.create_text(bx + 6, by, text=label, anchor="w", fill="#000000",
                           font=("Consolas", 9, "bold"))
+            if b["kind"] == "odomReset":
+                self.drawOdomSensorRays(b, pose, sel)
+
+    def drawOdomSensorRays(self, b, pose, selected):
+        """An odomReset block's wall sensors: a dashed line from where each one is mounted on the robot
+        to the wall it points at, with the distance it would read. Red when the wall is past the
+        sensor's range (it would read nothing). The selected block also shows the robot's outline, so
+        the mounts can be seen sitting on it."""
+        c = self.map
+        if selected:
+            claw = self.frontEdge() if self.clawSideVar.get() != "BACK" else -self.backEdge()
+            self._drawRobotBoxAt(pose[0], pose[1], pose[2], claw, tag="odomrays", outline=PATH_GREEN)
+        for name, (sx, sy), (hx, hy), length in odom_sensor_rays(pose, b, self.frontEdge(),
+                                                                   self.robotSize()[1]):
+            seen = length <= ODOM_SENSOR_RANGE_IN
+            col = "#4DD2FF" if seen else "#FF4D6A"
+            (x0, y0), (x1, y1) = self.toMap(sx, sy), self.toMap(hx, hy)
+            c.create_line(x0, y0, x1, y1, fill=col, width=2, dash=(6, 4), tags="odomrays")
+            c.create_oval(x0 - 4, y0 - 4, x0 + 4, y0 + 4, fill=col, outline="#000000", tags="odomrays")
+            c.create_oval(x1 - 3, y1 - 3, x1 + 3, y1 + 3, fill=col, outline="", tags="odomrays")
+            text = f"{name} {length:.1f} in" if seen else f"{name} out of range"
+            c.create_text((x0 + x1) / 2, (y0 + y1) / 2 - 9, text=text, fill=col,
+                          font=("Segoe UI", 8, "bold"), tags="odomrays")
 
     # -- mouse path editor --
     def spacing(self):

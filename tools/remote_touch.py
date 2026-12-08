@@ -663,7 +663,8 @@ class FakeRobot:
         if self.screen == "PLANNER" and now - self.t_health >= 0.5:
             self.t_health = now
             payload = (f"HEALTH|{int(now * 1000) & 0xffffffff}|P|GGGG|O|86|1100|"
-                       "3G;4R;5G;6G;7G#8G;9G;10S;11G;12G#14I;18I#17I;16I#19X")
+                       "3G;4R;5G;6G;7G#8G;9G;10S;11G;12G#14I;18I#17I;16I#19X"
+                       "|GOF|38;41;40;39;37#42;47;44;40;39#33;34#31;32#-1")
             self.lines.put(f"{payload}|*{sum(map(ord, payload)) % 256:02X}")
 
     def close(self):

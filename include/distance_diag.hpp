@@ -45,6 +45,11 @@ void distanceStartReader();
 // Claw sensor 0: G reading, O no target, F missing, S stale, B malformed, X link down.
 char distanceHealth();
 
+// Health of all 3 sensor slots, one code each (same letters as distanceHealth, plus per sensor):
+//   G reading, O no target in range, F that VL53L0X is missing / not started, S stale, B malformed, X link down.
+// A slot the ESP32 does not send (SENSOR_COUNT below 3) reads F.
+void distanceSensorHealth(char (&codes)[4]);
+
 // Filtered distance of `sensor` (0..2) in mm with its calibration offset added. Returns -1 when there is no
 // target or no recent frame (older than maxAgeMs), -2 when that sensor is dead or unused.
 int distanceReadMm(int sensor = 0, int maxAgeMs = 300);

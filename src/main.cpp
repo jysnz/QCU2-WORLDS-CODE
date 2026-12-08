@@ -136,6 +136,7 @@ void initialize() {
         mechanisms.push_back(dashboard::readMotor(claw_arm, "CARM", "Claw Arm"));
         s.centerRight = {"MECHANISMS", mechanisms};
     };
+    screen.readDistance = [](char (&codes)[4]) { distanceSensorHealth(codes); };
     // The menu keeps screen ownership while any of its tools are open.
     screen.screenBusy = [] { return driverMenuActive.load(); };
     screen.driverMenuAvailable = [] {

@@ -119,6 +119,40 @@ static void drawLegend() {
     }
 }
 
+// Distance sensor diagnostic: a card under the LIFT column with one numbered chip per VL53L0X.
+// Green = that sensor answers (a reading, or nothing in range); red = missing / link down / bad data;
+// orange = frames stopped (stale). Skipped when the column leaves no room for it above the legend.
+static void drawDistanceCard(const State &s, const Column &under, int columnX, int columnW) {
+    if (!s.showDistance) return;
+    const int tilesEnd = CENTER_TILES_Y + (int)std::min(under.motors.size(), CENTER_MAX_TILES) * (TILE_H + TILE_GAP) - TILE_GAP;
+    const int y0 = under.motors.empty() ? CENTER_TITLE_Y : tilesEnd + 6, y1 = y0 + 28;
+    if (y1 > LEGEND_Y - 1) return;
+
+    int working = 0, stale = 0;
+    for (int i = 0; i < 3; i++) {
+        if (s.distance[i] == 'G' || s.distance[i] == 'O') working++;
+        else if (s.distance[i] == 'S') stale++;
+    }
+    const uint32_t col = working == 3 ? OK : (working + stale == 3 ? WARM : HOT);
+    frame.card(columnX, y0, columnX + columnW, y1, 6, working == 3 ? TILE : mixColor(TILE, col, 30),
+               working == 3 ? TILE_EDGE : col);
+    frame.fillRoundRect(columnX + 4, y0 + 5, columnX + 7, y1 - 5, 1, col);
+
+    char text[16];
+    snprintf(text, sizeof(text), "DIST %d/3", working);
+    frame.text(FONT_SMALL, columnX + 12, y0 + 6, text, working == 3 ? TEXT : col);
+
+    const int chip = 18, gap = 4;
+    int x = columnX + columnW - 8 - (3 * chip + 2 * gap);
+    for (int i = 0; i < 3; i++, x += chip + gap) {
+        const char c = s.distance[i];
+        const uint32_t cc = (c == 'G' || c == 'O') ? OK : (c == 'S' ? WARM : HOT);
+        frame.fillRoundRect(x, y0 + 5, x + chip, y1 - 5, 4, mixColor(TILE, cc, 90));
+        char n[2] = {(char)('1' + i), 0};
+        frame.text(FONT_SMALL, x + chip / 2, y0 + 6, n, 0xFFFFFF, Canvas::CENTER);
+    }
+}
+
 static void drawBattery(int pct) {
     uint32_t col = pct > 50 ? OK : (pct > 25 ? WARM : HOT);
     char text[8];
@@ -412,9 +446,11 @@ void render(const State &s) {
             const int w = (CENTER_X1 - CENTER_X0 - CENTER_COL_GAP) / 2;
             drawColumn(CENTER_X0, CENTER_TITLE_Y, CENTER_TILES_Y, w, CENTER_MAX_TILES, s.centerLeft);
             drawColumn(CENTER_X1 - w, CENTER_TITLE_Y, CENTER_TILES_Y, w, CENTER_MAX_TILES, s.centerRight);
+            drawDistanceCard(s, s.centerLeft, CENTER_X0, w);
         } else {
             const Column &only = s.centerLeft.motors.empty() ? s.centerRight : s.centerLeft;
             drawColumn(CENTER_X0, CENTER_TITLE_Y, CENTER_TILES_Y, CENTER_X1 - CENTER_X0, CENTER_MAX_TILES, only);
+            drawDistanceCard(s, only, CENTER_X0, CENTER_X1 - CENTER_X0);
         }
 
         drawLegend();

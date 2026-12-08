@@ -17,6 +17,8 @@ MotorReading readMotor(const pros::AbstractMotor &motor, const char *label, cons
 struct ScreenConfig {
     // Fills leftDrive / rightDrive / centerLeft / centerRight with fresh readings.
     std::function<void(State &)> readMotors;
+    // Optional: fills the three distance sensor codes shown on the dashboard during driver control.
+    std::function<void(char (&)[4])> readDistance;
     // True while something else (PID tuner, point planner) owns the brain screen.
     std::function<bool()> screenBusy = [] { return false; };
 

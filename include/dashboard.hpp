@@ -48,6 +48,11 @@ struct State {
     bool vexnet = false;
     bool showDriverMenu = false;
 
+    // Distance sensor diagnostic, driver control only: one code per VL53L0X, as distanceSensorHealth() gives
+    // them (G reading, O no target, F missing, S stale, B bad data, X link down). G and O count as working.
+    bool showDistance = false;
+    char distance[4] = "";
+
     bool stressModalOpen = false;
     std::vector<std::string> stressedMotors; // "L P3  OVER TEMP" etc., shown in the modal
 

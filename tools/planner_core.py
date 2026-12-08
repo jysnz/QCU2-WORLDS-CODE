@@ -1192,6 +1192,43 @@ def _levels_text(b):
     return levels[0] if len(set(levels)) == 1 else ">".join(levels)
 
 
+# ── odomReset: where each wall sensor is mounted and where it points ────────────
+# Measured from the robot's tracking centre (the odometry point), in inches. The front sensor is the claw's
+# VL53L0X: it sits 60 mm back from the claw face (see DISTANCE_DEFAULT_OFFSET_MM). The left and right sensors
+# look straight out of the robot's sides, mounted on its centre line. Edit these to match the robot.
+ODOM_SENSOR_BACK_IN = 60 / 25.4        # front sensor: how far behind the front edge it sits
+ODOM_SENSOR_RANGE_IN = 1200 / 25.4     # a VL53L0X reads out to about 1.2 m
+ODOM_SENSORS = (                       # (name, block param, side of the robot, aim relative to the heading)
+    ("F", "odomFront", None, 0.0),
+    ("L", "odomLeft", -1, -90.0),
+    ("R", "odomRight", 1, 90.0),
+)
+
+
+def odom_sensor_rays(pose, b, front_edge, width, half=FIELD_IN / 2):
+    """The wall sensors an odomReset block uses, as the lines they measure along. pose is (x, y, heading in
+    degrees, 0 = +y) where the robot stands when the block runs; front_edge and width are the robot's front
+    edge and width in inches. Returns [(name, (sensor x, y), (wall hit x, y), length in), ...]: the line
+    runs from where the sensor is mounted to the wall it points at."""
+    x, y, th = pose
+    rays = []
+    for name, param, side, aim in ODOM_SENSORS:
+        if b.get(param, "YES") != "YES":
+            continue
+        r = math.radians(th)
+        ahead, across = (math.sin(r), math.cos(r)), (math.cos(r), -math.sin(r))
+        a, s = (front_edge - ODOM_SENSOR_BACK_IN, 0.0) if side is None else (0.0, side * width / 2.0)
+        sx, sy = x + ahead[0] * a + across[0] * s, y + ahead[1] * a + across[1] * s
+        d = math.radians(th + aim)
+        dx, dy = math.sin(d), math.cos(d)
+        hits = [(half - c) / v if v > 1e-9 else (-half - c) / v
+                for c, v in ((sx, dx), (sy, dy)) if abs(v) > 1e-9]
+        t = min((h for h in hits if h >= 0), default=None)
+        if t is not None:
+            rays.append((name, (sx, sy), (sx + dx * t, sy + dy * t), t))
+    return rays
+
+
 def block_summary(b):
     k = b["kind"]
     if k == "wait":

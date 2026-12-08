@@ -67,6 +67,24 @@ std::string motorGroups(uint32_t now, uint32_t (&slowSince)[22], bool health) {
     }
     return line;
 }
+
+// Motor temperatures in whole degrees C, laid out like motorGroups(): groups split by '#', motors by ';'.
+// -1 when a motor does not answer.
+std::string motorTemperatures() {
+    const pros::AbstractMotor *groups[] = {&chassisLeft, &chassisRight, &lift, &intake2, &claw_arm};
+    std::string line;
+    for (const auto *group : groups) {
+        if (!line.empty()) line += '#';
+        for (int i = 0; i < group->size(); ++i) {
+            const double temp = group->get_temperature(i);
+            char field[12];
+            std::snprintf(field, sizeof(field), "%d", std::isfinite(temp) && temp >= 0 ? (int)std::lround(temp) : -1);
+            if (i) line += ';';
+            line += field;
+        }
+    }
+    return line;
+}
 } // namespace
 
 std::vector<std::vector<MotorSample>> sampleMotors(uint32_t now, uint32_t (&slowSince)[22]) {
@@ -96,7 +114,9 @@ std::string robotHealthSnapshot(uint32_t now, bool autonomous, uint32_t (&slowSi
                   battery >= 0 && battery <= 100 ? (int)std::lround(battery) : -1,
                   limit == 0 ? '0' : limit == 1 ? '1' : 'X', (int)liftIsHomed(),
                   (int)liftArmOrientationExtended(), (int)clawPistonExtended());
-    std::string line = header + motorGroups(now, slowSince, true);
+    char distance[4];
+    distanceSensorHealth(distance);
+    std::string line = header + motorGroups(now, slowSince, true) + '|' + distance + '|' + motorTemperatures();
     uint8_t sum = 0;
     for (char byte : line) sum += byte;
     char checksum[5];
