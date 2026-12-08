@@ -21,7 +21,12 @@ const double TURNS = 10;             // true turns the calibration spins
 const double POWER_MAX = 55;         // of 127: faster slips the wheels more
 const double POWER_MIN = 22;         // slowest, easing into the last turn
 const double POWER_SLEW = 1.0;       // power it may add per 20 ms loop: no wheel slip at the start
-const double NUDGE_POWER = 20;       // < > buttons, and the stick at full tilt is 30
+const double NUDGE_POWER = 20;       // a < > button held, and the stick at full tilt is 30
+const double JOG_DEG = 1.0;          // one tap on < or >: this many degrees (also what a click in the laptop window does)
+const double JOG_TOL_DEG = 0.2;
+const double JOG_POWER_MIN = 16, JOG_POWER_MAX = 28;
+const std::uint32_t JOG_LIMIT_MS = 800; // a jog that has not arrived by then is dropped
+const std::uint32_t HOLD_MS = 350;      // a button held this long keeps turning, instead of one jog
 const std::uint32_t SETTLE_MS = 800; // stopped this long before the nudging starts
 const std::uint32_t STUCK_MS = 1500; // under 10 degrees of turning in this long: give up
 const std::uint32_t LIMIT_MS = 120000;
@@ -47,6 +52,11 @@ double rawStart = 0, rawTotal = 0, newScale = 0;
 double power = 0, checkDeg = 0;
 std::uint32_t startedAt = 0, checkAt = 0, stoppedAt = 0;
 bool settled = false; // ALIGN: the robot has come to rest
+// ALIGN jog: one tap turns the robot JOG_DEG, steered by the IMU's raw rotation
+bool jogging = false;
+double jogTargetRaw = 0;
+std::uint32_t jogStartedAt = 0, pressedAt = 0;
+int pressedDir = 0; // -1 / +1 while a < / > tap is still down
 
 void setStatus(const char *text, std::uint32_t color = GRAY) {
     std::snprintf(status, sizeof(status), "%s", text);
@@ -110,9 +120,9 @@ void draw() {
     }
     case Phase::ALIGN:
         frame.text(FONT_MEDIUM, 257, 66, settled ? "ALIGN" : "STOPPING", settled ? CYAN : ORANGE);
-        frame.text(FONT_SMALL, 257, 92, "Nudge the robot exactly onto", GRAY);
-        frame.text(FONT_SMALL, 257, 108, "its start mark: hold < or >,", GRAY);
-        frame.text(FONT_SMALL, 257, 124, "or use the left stick.", GRAY);
+        frame.text(FONT_SMALL, 257, 92, "Get the robot exactly onto", GRAY);
+        frame.text(FONT_SMALL, 257, 108, "its start mark: tap < > for 1°,", GRAY);
+        frame.text(FONT_SMALL, 257, 124, "hold to keep turning, or stick.", GRAY);
         break;
     case Phase::RESULT: {
         const double change = (newScale / imu.getScale() - 1) * 100;
@@ -142,6 +152,17 @@ void draw() {
     frame.fillRect(0, 214, Canvas::W, Canvas::H, FOOTER_BG);
     frame.text(FONT_SMALL, 10, 221, status, statusColor);
     frame.present();
+
+    // The laptop window (tools/remote_touch.py) draws the same page from this line:
+    //   RUI|IMU|<phase 0 ready, 1 spinning, 2 align, 3 result>|<heading, -1 when unknown>|<raw rotation>|<scale in use>|
+    //           <turns done>|<at rest 0/1>|<new scale>|<footer text>
+    const double h = imu.get_heading();
+    char line[200];
+    std::snprintf(line, sizeof(line), "RUI|IMU|%d|%.1f|%.1f|%.3f|%.2f|%d|%.3f|%s", (int)phase,
+                  (imu.is_calibrating() || !std::isfinite(h)) ? -1.0 : h, imu.rawRotation(), imu.getScale(),
+                  phase == Phase::SPIN || phase == Phase::ALIGN ? std::min(TURNS, turnsDone()) : 0.0, settled ? 1 : 0,
+                  newScale, status);
+    driverMenuPublish(line);
 }
 
 void stopAndReturnToIdle(const char *why, std::uint32_t color) {
@@ -160,6 +181,8 @@ void start() {
     startedAt = checkAt = pros::millis();
     stoppedAt = 0;
     settled = false;
+    jogging = false;
+    pressedDir = 0;
     phase = Phase::SPIN;
     setStatus("Spinning 10 turns. STOP or B aborts.", ORANGE);
     std::printf("IMU CAL: start, scale in use %.3f\n", imu.getScale());
@@ -192,21 +215,35 @@ void spinTick() {
     driveByHand(p, -p); // clockwise
 }
 
-// ALIGN: the robot rests, then moves only while a nudge button or the stick is held.
+// ALIGN: the robot rests, then moves when asked. A tap on < or > jogs it JOG_DEG (steered by the IMU, so a click in
+// the laptop window does the same); a button held for HOLD_MS keeps turning; the left stick turns it too.
+void startJog(int dir) {
+    const double step = JOG_DEG * imu.getScale() / 360.0; // JOG_DEG corrected degrees, in raw IMU degrees
+    if (!jogging) jogTargetRaw = imu.rawRotation();
+    jogTargetRaw += dir * step; // taps pile up if the last jog has not finished
+    jogging = true;
+    jogStartedAt = pros::millis();
+}
+
 void alignTick(bool down, int tx, int ty) {
     const std::uint32_t now = pros::millis();
     if (!settled) {
         driveByHand(0, 0);
         if (now - stoppedAt >= SETTLE_MS) {
             settled = true;
-            setStatus("Line it up with the start mark, then CALCULATE.", CYAN);
+            setStatus("Tap < > to jog 1°, or hold. Then CALCULATE.", CYAN);
         }
         return;
     }
+    if (!down) pressedDir = 0;
     int turn = 0; // + = clockwise
-    if (down && inRect(kThird[0], tx, ty)) turn = -(int)NUDGE_POWER;
-    else if (down && inRect(kThird[1], tx, ty)) turn = (int)NUDGE_POWER;
-    else {
+    if (jogging) {
+        const double err = jogTargetRaw - imu.rawRotation();
+        if (std::abs(err) <= JOG_TOL_DEG || now - jogStartedAt >= JOG_LIMIT_MS) jogging = false;
+        else turn = (err > 0 ? 1 : -1) * (int)std::clamp(std::abs(err) * 6, JOG_POWER_MIN, JOG_POWER_MAX);
+    } else if (pressedDir && now - pressedAt >= HOLD_MS && down && inRect(kThird[pressedDir < 0 ? 0 : 1], tx, ty)) {
+        turn = pressedDir * (int)NUDGE_POWER;
+    } else {
         const int stick = controller.get_analog(pros::E_CONTROLLER_ANALOG_LEFT_X);
         if (std::abs(stick) > 8) turn = stick * 30 / 127;
     }
@@ -277,7 +314,13 @@ void imuCalibrationControl() {
                 if (inRect(kWide, tx, ty)) stopAndReturnToIdle("Stopped.", RED);
                 break;
             case Phase::ALIGN:
-                if (settled && inRect(kThird[2], tx, ty)) calculate();
+                if (!settled) break;
+                if (inRect(kThird[2], tx, ty)) calculate();
+                else if (inRect(kThird[0], tx, ty) || inRect(kThird[1], tx, ty)) {
+                    pressedDir = inRect(kThird[0], tx, ty) ? -1 : 1;
+                    pressedAt = pros::millis();
+                    startJog(pressedDir);
+                }
                 break;
             case Phase::RESULT:
                 if (inRect(kHalf[0], tx, ty)) apply();

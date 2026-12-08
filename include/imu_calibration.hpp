@@ -7,8 +7,10 @@
 //   START CALIBRATION   the robot spins in place for 10 full turns (clockwise, slowly, so the wheels do not
 //                       slip) while the page counts the IMU's raw rotation. Put it on a flat floor, with its
 //                       front lined up with a tape mark or a wall, before you tap START.
-//   (it stops)          close to the mark. Nudge it exactly onto the mark with the < > buttons (hold) or the
-//                       controller's left stick, then tap CALCULATE.
+//   (it stops)          close to the mark. Get it exactly onto the mark: a tap on < or > jogs it 1 degree (so a
+//                       click in the laptop window works too), holding a button keeps turning, and so does the
+//                       controller's left stick. Then tap CALCULATE.
+// The laptop window (tools/remote_touch.py) mirrors this page from the "RUI|IMU|..." line it publishes.
 //   CALCULATE           it has now turned exactly 10 true turns, so   scale = raw degrees measured / 10.
 //                       A turn that reads `scale` degrees counts as 360 (see ScaledImu in motors.hpp).
 //   APPLY & SAVE        uses the new scale at once and writes it to the SD card (/usd/imu_scale.txt), where

@@ -276,6 +276,18 @@ class PlannerWindow(tk.Toplevel):
         h = max(480, min(720, sh - 110))
         self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
         self.minsize(min(760, w), min(460, h))
+        self.maximizeWindow()   # opens maximized; the size above is what it restores to
+
+    def maximizeWindow(self):
+        """Fill the screen (taskbar stays visible). Windows and macOS use the 'zoomed' state, most Linux window
+        managers the '-zoomed' attribute; where neither exists the window just keeps its normal size."""
+        try:
+            self.state("zoomed")
+        except tk.TclError:
+            try:
+                self.attributes("-zoomed", True)
+            except tk.TclError:
+                pass
 
     # -- keeping work safe: an autosave of anything not yet saved, offered back after a crash --
     def _dirtyKey(self):        # hiding something is not a change to the plan

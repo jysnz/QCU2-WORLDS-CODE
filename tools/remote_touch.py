@@ -25,6 +25,7 @@ HOW IT WORKS (robot side: the "Laptop link" section of src/driver_menu.cpp)
     robot -> laptop   RUI|HOME|label~sub;..           the cards
                       RUI|TEMPS|title:name,temp,conn,over;..#title:..
                       RUI|TEST_CONFIRM|   RUI|TEST_RUN|done|aborted|label,port,rev,state;..
+                      RUI|IMU|phase|heading|raw|scale|turns|at rest|new scale|footer   (IMU CALIBRATION page)
                       RUI|TOOL|PID|       RUI|DRIVE|
     laptop -> robot   TOUCH x y   a tap on the brain screen (480 x 240)
                       LEAVE       leave the open tool, same as holding the screen's top-right corner
@@ -66,16 +67,21 @@ BACK = (396, 14, 468, 40)
 D_CLAW = (345, 57, 466, 81)
 D_MINUS, D_PLUS = (12, 181, 44, 209), (128, 181, 160, 209)
 D_SET, D_DEFAULT, D_RESET = (170, 181, 252, 209), (260, 181, 330, 209), (338, 181, 466, 209)
+# The IMU CALIBRATION page (src/imu_calibration.cpp): same rectangles as on the brain.
+I_WIDE, I_HALF = (15, 168, 465, 206), ((15, 168, 235, 206), (245, 168, 465, 206))
+I_THIRD = ((15, 168, 155, 206), (165, 168, 305, 206), (315, 168, 465, 206))
 PLAN_STATES = ["IDLE", "RUNNING", "DONE", "CANCELLED"]   # the brain's order (src/laptop_plan.cpp)
 D_STATES = ["NO DATA", "BAD DATA", "STALE", "SENSOR NOT FOUND", "OUT OF RANGE", "OK"]  # the brain's State order
 START = (150, 160, 330, 205)
 TOOL_NAMES = {"PID": "PID TUNING", "PLANNER": "PATH PLANNER", "LIFT": "LIFT TUNER", "INTAKE": "INTAKE TUNER",
-              "DISTANCE": "DISTANCE SENSOR", "ODOM": "ODOM SETUP", "CODE": "CODE PLANNER"}
+              "DISTANCE": "DISTANCE SENSOR", "ODOM": "ODOM SETUP", "CODE": "CODE PLANNER",
+              "IMU": "IMU CALIBRATION"}
 HOME_ITEMS = [("DRIVE", "joystick driving"), ("PID TUNING", "angular + lateral"), ("PATH PLANNER", "drive to a point"),
               ("CODE PLANNER", "type steps, run"),
               ("TEST MOTORS", "drivetrain, 2 s each"), ("LIFT TUNER", "levels, combos, angles"),
               ("MOTOR MONITOR", "live RPM"), ("MOTOR TEMPS", "every motor, live"),
-              ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate")]
+              ("DISTANCE", "sensor check + calibrate"), ("ODOM SETUP", "pose, trackers, calibrate"),
+              ("IMU CALIBRATION", "heading + inertial scale")]
 
 
 def hx(c):
@@ -168,6 +174,12 @@ def parse_rui(line):
             d = {k: int(v) for k, v in zip(keys, f[:13])}
             d["footer"] = f[13]
             return screen, d
+        if screen == "IMU":   # phase|heading|raw|scale|turns|at rest|new scale|footer text
+            f = raw.split("|", 7)
+            if len(f) < 8:
+                return None
+            return screen, {"phase": int(f[0]), "heading": float(f[1]), "raw": float(f[2]), "scale": float(f[3]),
+                            "turns": float(f[4]), "settled": f[5] == "1", "new_scale": float(f[6]), "footer": f[7]}
         if screen == "ODOM":
             return screen, parse_odometry(raw)
         return screen, raw
@@ -389,6 +401,51 @@ class Mirror(tk.Canvas):
         self.text((D_RESET[0] + D_RESET[2]) // 2, D_RESET[1] + 8, "RESET COUNTERS", 0xDDDDDD, 12, "n")
         self.footer(d["footer"], GREEN if d["is_note"] else (GRAY if st == 5 else state_col))
 
+    def draw_imu(self, d):
+        """The brain's IMU CALIBRATION page, drawn from the 'RUI|IMU|...' line. Every button is where it is on the brain,
+        so a click is the same tap (< and > jog the robot 1 degree each)."""
+        phase, ready = d["phase"], d["settled"]
+
+        def button(r, label, accent, enabled=True):
+            self.rrect(*r, 8, CARD, AXIS)
+            self.rrect(r[0], r[1], r[0] + 5, r[3], 3, accent if enabled else GRAY)
+            self.text((r[0] + r[2]) // 2, r[1] + 8, label, WHITE if enabled else GRAY, 15, "n")
+        self.header("IMU CALIBRATION", "inertial scale", True)
+        self.rrect(15, 58, 235, 160, 8, CARD, AXIS)
+        self.text(27, 64, "HEADING", GRAY, 11)
+        self.text(27, 80, f"{d['heading']:.1f}°" if d["heading"] >= 0 else "--", WHITE, 26)
+        self.text(27, 120, f"raw rotation  {d['raw']:.1f}°", GRAY, 11)
+        self.text(27, 138, f"scale in use  {d['scale']:.3f}", GRAY, 11)
+        self.rrect(245, 58, 465, 160, 8, CARD, AXIS)
+        if phase == 0:
+            self.text(257, 66, "READY", CYAN, 15)
+            for i, t in enumerate(("Robot on a flat floor, front", "lined up with a tape mark.",
+                                   "It spins 10 turns by itself.")):
+                self.text(257, 92 + 16 * i, t, GRAY, 11)
+            button(I_WIDE, "START CALIBRATION", ORANGE)
+        elif phase == 1:
+            self.text(257, 66, f"TURN {d['turns']:.1f} / 10", ORANGE, 15)
+            self.rrect(257, 100, 453, 112, 5, AXIS)
+            self.rrect(257, 100, 257 + max(8, int(196 * d["turns"] / 10)), 112, 5, ORANGE)
+            self.text(257, 124, "Keep clear of the robot.", GRAY, 11)
+            button(I_WIDE, "STOP", RED)
+        elif phase == 2:
+            self.text(257, 66, "ALIGN" if ready else "STOPPING", CYAN if ready else ORANGE, 15)
+            for i, t in enumerate(("Get the robot exactly onto", "its start mark: tap < > for 1°,",
+                                   "hold to keep turning, or stick.")):
+                self.text(257, 92 + 16 * i, t, GRAY, 11)
+            button(I_THIRD[0], "<", CYAN, ready)
+            button(I_THIRD[1], ">", CYAN, ready)
+            button(I_THIRD[2], "CALCULATE", GREEN, ready)
+        else:
+            change = (d["new_scale"] / d["scale"] - 1) * 100 if d["scale"] else 0.0
+            self.text(257, 66, "NEW SCALE", GREEN, 15)
+            self.text(257, 88, f"{d['new_scale']:.3f}", WHITE, 26)
+            self.text(257, 132, f"was {d['scale']:.3f}  ({change:+.2f}%)", GRAY, 11)
+            button(I_HALF[0], "APPLY & SAVE", GREEN)
+            button(I_HALF[1], "DISCARD", RED)
+        self.footer(d["footer"], GRAY)
+
     def draw_planner(self, d):
         self.header("PATH PLANNER", "map planner on the laptop", True)
         self.rrect(15, 58, 465, 160, 8, CARD, AXIS)
@@ -474,6 +531,7 @@ class FakeRobot:
         self.plan, self.plan_status, self.plan_block = [], 0, -1
         self.pose, self.trail, self.run = [0.0, 0.0, 0.0], [], None
         self.dist = dict(ref=100, offset=-60, claw=0, frames=412, bad=0, raw=73, note="", note_until=0.0)
+        self.imu = dict(phase=0, scale=355.43, raw=0.0, turns=0.0, new_scale=0.0, t0=0.0)
         self.sent = []
         self.t_state = 0.0
         self.t_health = 0.0
@@ -488,7 +546,7 @@ class FakeRobot:
             parts = line.split()
             if parts and parts[0] == "TOUCH" and len(parts) == 3:
                 self._tap(int(parts[1]), int(parts[2]))
-            elif parts and parts[0] == "LEAVE" and self.screen in ("TOOL", "DISTANCE", "PLANNER", "ODOM", "MOTORS"):
+            elif parts and parts[0] == "LEAVE" and self.screen in ("TOOL", "DISTANCE", "PLANNER", "ODOM", "MOTORS", "IMU"):
                 self.screen = "HOME"
             elif self.screen == "PLANNER":
                 self._planner_line(line)
@@ -510,6 +568,8 @@ class FakeRobot:
                         self.screen = "DISTANCE"
                     elif label == "ODOM SETUP":
                         self.screen = "ODOM"
+                    elif label == "IMU CALIBRATION":
+                        self.screen = "IMU"
                     elif label == "PATH PLANNER":
                         self.screen = "PLANNER"
                     else:
@@ -519,6 +579,8 @@ class FakeRobot:
                                                           "DISTANCE": "DISTANCE"}[label]
         elif self.screen == "DISTANCE":
             self._tap_distance(x, y)
+        elif self.screen == "IMU":
+            self._tap_imu(x, y)
         elif self.screen == "PLANNER":
             if in_rect(BACK, x, y):
                 self.screen = "HOME"
@@ -527,6 +589,41 @@ class FakeRobot:
         elif self.screen == "TEST_CONFIRM" and in_rect(START, x, y):
             self.screen, self.t_test = "TEST_RUN", time.time()
             self.tests = [(a, b, c, 0) for a, b, c, _ in self.tests]
+
+    def _tap_imu(self, x, y):
+        """A pretend IMU CALIBRATION page: START runs 10 turns in a few seconds, then it waits to be aligned."""
+        m = self.imu
+        if in_rect(BACK, x, y) and m["phase"] != 1:
+            self.screen = "HOME"
+        elif m["phase"] == 0 and in_rect(I_WIDE, x, y):
+            m.update(phase=1, t0=time.time(), turns=0.0, raw=0.0)
+        elif m["phase"] == 1 and in_rect(I_WIDE, x, y):
+            m.update(phase=0)
+        elif m["phase"] == 2:
+            if in_rect(I_THIRD[0], x, y):
+                m["raw"] -= 1.0 * m["scale"] / 360
+            elif in_rect(I_THIRD[1], x, y):
+                m["raw"] += 1.0 * m["scale"] / 360
+            elif in_rect(I_THIRD[2], x, y):
+                m.update(phase=3, new_scale=abs(m["raw"]) / 10)
+        elif m["phase"] == 3:
+            if in_rect(I_HALF[0], x, y):
+                m.update(phase=0, scale=m["new_scale"])
+            elif in_rect(I_HALF[1], x, y):
+                m.update(phase=0)
+
+    def _imu_line(self):
+        m = self.imu
+        if m["phase"] == 1:
+            m["turns"] = min(10.0, (time.time() - m["t0"]) / 4.0 * 10)   # 10 turns take 4 s here
+            m["raw"] = m["turns"] * m["scale"]
+            if m["turns"] >= 10:
+                m.update(phase=2, raw=3604.0)
+        foot = {0: "Line the robot up with a mark, then tap START.", 1: "Spinning 10 turns. STOP or B aborts.",
+                2: "Tap < > to jog 1°, or hold. Then CALCULATE.",
+                3: "Check the result, then APPLY & SAVE or DISCARD."}[m["phase"]]
+        return (f"RUI|IMU|{m['phase']}|{(m['raw'] * 360 / m['scale']) % 360:.1f}|{m['raw']:.1f}|{m['scale']:.3f}|"
+                f"{m['turns']:.2f}|{1 if m['phase'] == 2 else 0}|{m['new_scale']:.3f}|{foot}")
 
     def _tap_distance(self, x, y):
         d, now = self.dist, time.time()
@@ -614,6 +711,8 @@ class FakeRobot:
             return self._planner_state()
         if s == "DISTANCE":
             return self._distance_line()
+        if s == "IMU":
+            return self._imu_line()
         if s == "ODOM":
             values = ",".join(["nan"] + ["0"] * 14)
             return (f"RUI|ODOM|0,{int(time.monotonic() * 1000)},0,0,0,0,nan,nan,nan,nan,nan"
@@ -1170,12 +1269,12 @@ class App(lt.tk.Tk):
     def update_actions(self):
         labels = {"MOTORS": "Motor monitor", "HOME": "Driver menu", "TEMPS": "Motor temps", "TEST_CONFIRM": "Motor test", "TEST_RUN": "Motor test",
                   "TOOL": TOOL_NAMES.get(self.data, "") + " is open on the brain" if self.screen == "TOOL" else "",
-                  "DISTANCE": "Distance sensor", "PID_TUNER": "PID tuner (the window opens on the laptop)", "PLANNER": "Map path planner (the window opens on the laptop)",
+                  "DISTANCE": "Distance sensor", "IMU": "IMU calibration", "PID_TUNER": "PID tuner (the window opens on the laptop)", "PLANNER": "Map path planner (the window opens on the laptop)",
                   "DRIVE": "The robot is driving"}
         self.lblScreen.configure(text=labels.get(self.screen, ""))
         self.btnLeave.pack_forget()
         self.btnTuner.pack_forget()
-        if self.screen in ("TOOL", "DISTANCE", "PLANNER", "PID_TUNER", "ODOM", "MOTORS"):
+        if self.screen in ("TOOL", "DISTANCE", "PLANNER", "PID_TUNER", "ODOM", "MOTORS", "IMU"):
             self.btnLeave.pack(side="right")
             if self.data in ("LIFT", "INTAKE"):
                 self.btnTuner.pack(side="right", padx=(0, lt.S(8)))
