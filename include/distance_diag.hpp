@@ -3,9 +3,10 @@
 // ─── Distance sensor check + calibration ─────────────────────────────────────
 // Open it from the driver menu (hold DPAD-LEFT when driver control starts, then tap DISTANCE).
 //
-// The VL53L0X is read by an ESP32 (VL53L0X_Code/VL53L0X_Code.ino), which filters the readings (median +
-// adaptive Kalman) and sends them to the V5 brain over RS-485 on smart port 2. This page listens on that
-// port and tells you whether the chain works and what the sensor measures.
+// The VL53L0X sensors are read by an ESP32, which sends their readings to the V5 brain over RS-485 on smart
+// port 2. This page listens on that port and tells you whether the chain works and what each sensor measures.
+// VL53L0X_Code/VL53L0X_Code.ino filters the readings (median + adaptive Kalman) before sending them; a sketch
+// without filtering sends the raw reading on both lines below, and the page works the same.
 //
 // Wire format, ASCII lines at 115200 baud, one pair per reading:
 //   D:<s0>,<s1>,<s2>\n     filtered distance   (the value robot code should use)
@@ -22,28 +23,53 @@
 //   NO DATA            no bytes at all (RS-485 wiring, smart port number or baud rate)
 //   BAD DATA           bytes arrive but none parse (baud rate, or RS-485 A / B swapped)
 //
-// Calibration: every reading gets an offset added. It starts at DISTANCE_DEFAULT_OFFSET_MM (-60): the sensor
-// sits 60 mm back from the claw's face, so a raw reading of 60 mm counts as 0 (and anything closer than
-// that as 0 too). To re-calibrate, put a target at a known distance, set REF to it with - / +, tap SET REF:
-// the new offset is (reference - the filtered reading). It is saved on the SD card (/usd/distance_cal.txt),
-// so it survives a restart. DEFAULT puts it back to -60.
+// Sensors (the ESP32's S1, S2, S3, in this order on the wire and on the page):
+//   0 = DISTANCE_LEFT   LEFT, on the robot's left side     } for odometry resets against the field walls
+//   1 = DISTANCE_BACK   BACK, on the robot's back          } (distanceAverageMm below)
+//   2 = DISTANCE_CLAW   CLAW, in the claw (the auto-grab and goToPin read it) The page shows one card per sensor; tap a
+// card to pick the sensor the calibration panel works on. A card that says NO SENSOR is one the ESP32 could not
+// start: the ESP32's Serial Monitor (115200) says why ("S2: OFF: ...").
+//
+// Offset: every reading of a sensor gets its offset added, so it can read from the robot's edge instead of
+// from the sensor's face. A sensor that sits 40 mm inside the robot gets -40 (a raw reading of 40 then counts
+// as 0, and anything closer as 0 too); one that sticks out 10 mm past the edge gets +10. The claw's -60: it
+// sits 60 mm back from the claw's face. Two ways to set it on the page, for the selected card:
+//   OFFSET   tap the field and type the offset on the number pad (the laptop window: click it, or type)
+//   SET REF  put a target REF mm from the robot's edge, set REF with - / +, tap SET REF: the offset becomes
+//            (reference - the filtered reading), which also takes out the sensor's own error
+// Either is saved on the SD card (/usd/distance_cal.txt), so it survives a restart. DEFAULT puts the sensor
+// back to its offset in DISTANCE_DEFAULT_OFFSETS_MM below.
+//
+// Saving into the code: "Save offsets to code" in the laptop window (tools/remote_touch.py) writes the offsets
+// the brain has now into DISTANCE_DEFAULT_OFFSETS_MM below. The code wins: once a program with different
+// DISTANCE_DEFAULT_OFFSETS_MM is uploaded, they replace whatever the SD card holds for those sensors.
 void distanceDiagControl();
 
 // Smart port the RS-485 transceiver is plugged into, the baud rate (must match the ESP32 sketch) and how
 // many VL53L0X are connected (1 to 3; set it to the sketch's SENSOR_COUNT).
 constexpr int DISTANCE_PORT = 2;
 constexpr int DISTANCE_BAUD = 115200;
-constexpr int DISTANCE_SENSOR_COUNT = 1;
+constexpr int DISTANCE_SENSOR_COUNT = 3;
 
-// The offset every sensor starts with (mm): a raw reading of 60 counts as 0.
+// Which sensor is which (the index into every function below).
+constexpr int DISTANCE_LEFT = 0;
+constexpr int DISTANCE_BACK = 1;
+constexpr int DISTANCE_CLAW = 2;
+
+// Each sensor's offset in mm (LEFT, BACK, CLAW), added to every reading: negative = the sensor sits that
+// far inside the robot. Type them here, or let "Save offsets to code" in the laptop window write them.
+constexpr int DISTANCE_DEFAULT_OFFSETS_MM[3] = {-77, -197, -60};
+// The offset every sensor had before they got their own (old calibration files are read with it).
 constexpr int DISTANCE_DEFAULT_OFFSET_MM = -60;
+// Each sensor's name on its card (the laptop window shows the same). No ',', ';' or '|' in them.
+constexpr const char *DISTANCE_SENSOR_NAMES[3] = {"LEFT", "BACK", "CLAW"};
 
 // Starts the background task that reads the port, so robot code gets readings without the DISTANCE page
 // open. The page starts it too. Call once from initialize(); safe to repeat.
 void distanceStartReader();
 
-// Claw sensor 0: G reading, O no target, F missing, S stale, B malformed, X link down.
-char distanceHealth();
+// A sensor's state (default the claw): G reading, O no target, F missing, S stale, B malformed, X link down.
+char distanceHealth(int sensor = DISTANCE_CLAW);
 
 // Health of all 3 sensor slots, one code each (same letters as distanceHealth, plus per sensor):
 //   G reading, O no target in range, F that VL53L0X is missing / not started, S stale, B malformed, X link down.
@@ -52,10 +78,24 @@ void distanceSensorHealth(char (&codes)[4]);
 
 // Filtered distance of `sensor` (0..2) in mm with its calibration offset added. Returns -1 when there is no
 // target or no recent frame (older than maxAgeMs), -2 when that sensor is dead or unused.
-int distanceReadMm(int sensor = 0, int maxAgeMs = 300);
+int distanceReadMm(int sensor = DISTANCE_CLAW, int maxAgeMs = 300);
 // Same, but from the sensor's raw readings (offset applied): no median / Kalman lag. Falls back to the filtered value
 // when the ESP32 sends no raw line. For things that must react at once (the claw auto-grab).
-int distanceReadRawMm(int sensor = 0, int maxAgeMs = 150);
+int distanceReadRawMm(int sensor = DISTANCE_CLAW, int maxAgeMs = 150);
+
+// For odometry resets: waits for `samples` NEW readings of `sensor` (raw, offset applied) and returns their
+// average in mm. Call it with the robot standing still, facing the wall square. Returns -1 when it does not get
+// them within timeoutMs (no target, sensor dead, link down), or when they spread more than maxSpreadMm apart
+// (the robot was moving, or the beam caught something besides the wall). Blocks for up to timeoutMs.
+//   e.g. the BACK sensor facing the bottom wall (y = -72 in) with the robot at heading 0, its face 5.5 in behind
+//   the tracking center (and its offset 0, so it reads from its own face):
+//     float mm = distanceAverageMm(DISTANCE_BACK);
+//     if (mm >= 0) chassis.setPose(chassis.getPose().x, -72 + mm / 25.4f + 5.5f, chassis.getPose().theta);
+float distanceAverageMm(int sensor, int samples = 5, int timeoutMs = 500, int maxSpreadMm = 20);
+inline float distanceAverageInches(int sensor, int samples = 5, int timeoutMs = 500, int maxSpreadMm = 20) {
+    const float mm = distanceAverageMm(sensor, samples, timeoutMs, maxSpreadMm);
+    return mm < 0 ? -1.0f : mm / 25.4f;
+}
 
 // The calibration offset (mm) of a sensor, as set on the page.
 int distanceOffsetMm(int sensor);

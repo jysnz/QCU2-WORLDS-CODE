@@ -230,7 +230,9 @@ class PlannerWindow(tk.Toplevel):
         self.showDistances = False     # Go to matchload's distance settings, folded away
         self._hazardCache = (None, ())  # drawHazards: the same for walls and goals
         self.pickAvoid = None          # choosing which pins to avoid (see startAvoidPick)
-        self.play = None               # Simulate: the playback going on (see startSimulation)
+        self.play = None               # Simulate / Replay: the playback going on (see startSimulation)
+        self.lastRun = None            # Replay: the poses the robot reported during its last run (see _endRun)
+        self._runRec = []              # ...being recorded while a run goes on: (seconds, x, y, heading, step)
         self._playJob = None
         self.hoverSwing = None         # block index of the swing the mouse is over
         self._chips = []               # clickable shape options drawn beside a selected swing / turn
@@ -379,10 +381,42 @@ class PlannerWindow(tk.Toplevel):
     SIM_TICK_MS = 30
 
     def toggleSimulation(self):
-        if self.play:
+        if self.play and not self.play.get("replay"):
             self.stopSimulation()
         else:
+            self.stopSimulation()       # a replay going on gives way
             self.startSimulation()
+
+    # -- Replay: the path the robot really drove in its last run, played back on the map --
+    def toggleReplay(self):
+        if self.play and self.play.get("replay"):
+            self.stopSimulation()
+        else:
+            self.startReplay()
+
+    def startReplay(self):
+        """Play back the poses the robot reported during its last run, at their real timing (the
+        speed box scales it), over the planned route. Nothing is sent to the robot."""
+        run = self.lastRun
+        if not run:
+            self.mapStatus.config(text="nothing to replay yet: run the plan on the robot first")
+            return
+        self.stopSimulation()
+        self.play = dict(frames=run["frames"], flat=run["flat"], spans=run["spans"], at=0.0,
+                         last=time.monotonic(), key=None, replay=True)
+        self.mapStatus.config(text=f"replay of the last run: {run['seconds']:.1f} s, {run['status'].lower()}"
+                                   "  (tap the map or Esc to stop)")
+        self._setPlayButtons()
+        self._simTick()
+
+    def _setPlayButtons(self, finished=False):
+        replay = bool(self.play and self.play.get("replay"))
+        sim = bool(self.play) and not replay
+        self.simBtn.config(text="✕  Close simulation  (S)" if sim and finished
+                           else "■  Stop simulation  (S)" if sim else "▶  Simulate  (S)")
+        self.replayBtn.config(text="✕  Close replay  (R)" if replay and finished
+                              else "■  Stop replay  (R)" if replay else "⟲  Replay run  (R)",
+                              state="normal" if self.lastRun else "disabled")
 
     def startSimulation(self):
         """Play the whole plan from the start pose, as long as it is estimated to take. Nothing
@@ -401,7 +435,7 @@ class PlannerWindow(tk.Toplevel):
             return
         self.play = dict(frames=frames, flat=flat, spans=spans, at=0.0, last=time.monotonic(),
                          key=self._playKey())
-        self.simBtn.config(text="■  Stop simulation  (S)")
+        self._setPlayButtons()
         self._simTick()
 
     def _playKey(self):
@@ -415,7 +449,7 @@ class PlannerWindow(tk.Toplevel):
             return
         self.play = None
         self.map.delete("simplay")
-        self.simBtn.config(text="▶  Simulate  (S)")
+        self._setPlayButtons()
         self.mapStatus.config(text="")
         self.syncList()
 
@@ -424,7 +458,7 @@ class PlannerWindow(tk.Toplevel):
         play = self.play
         if not play:
             return
-        if play["key"] != self._playKey():      # the plan was edited: what is playing is stale
+        if play["key"] is not None and play["key"] != self._playKey():  # the plan was edited: stale
             self.stopSimulation()
             return
         total = play["frames"][-1][0]
@@ -436,28 +470,32 @@ class PlannerWindow(tk.Toplevel):
         if play["at"] < total:
             self._playJob = self.after(self.SIM_TICK_MS, self._simTick)
         else:           # stays on the last pose until it is stopped
-            self.simBtn.config(text="✕  Close simulation  (S)")
+            self._setPlayButtons(finished=True)
 
     def _paintSimulation(self):
         play, c = self.play, self.map
         _t, x, y, th, i = frame_at(play["frames"], play["at"])
         c.delete("simplay")
+        replay = bool(play.get("replay"))
         driven = [self.toMap(f[1], f[2]) for f in play["frames"] if f[0] <= play["at"]]
-        if len(driven) > 1:
-            c.create_line(*[v for p in driven for v in p], fill=PREVIEW, width=3, tags="simplay")
+        if len(driven) > 1:     # a replay in the live robot's green: the path it really drove
+            c.create_line(*[v for p in driven for v in p], fill="#2EFF8C" if replay else PREVIEW, width=3,
+                          tags="simplay")
         end = self.frontEdge() if self.clawSideVar.get() != "BACK" else -self.backEdge()
         self._drawRobotBoxAt(x, y, th, end, "simplay")
         block = next((n for n, (lo, hi) in enumerate(play["spans"]) if lo <= i < hi), 0)
         # what it is doing, on the robot itself: just the function's name, riding along with it
         word = next((s["kind"] for s in reversed(play["flat"][:i + 1])     # waitUntilDone is
                      if s["kind"] != "waitUntilDone"), "")                 # not something it does
+        if replay:              # the run's clock too
+            word = f"{play['at']:.1f} s  {word}".strip()
         label = c.create_text(*self.toMap(x, y), text=word, fill="#ffffff",
                               font=("Segoe UI", 9, "bold"), tags="simplay")
         x0, y0, x1, y1 = c.bbox(label)
         box = c.create_rectangle(x0 - 4, y0 - 1, x1 + 4, y1 + 1, fill="#0f1116",
                                  outline=ACCENT, tags="simplay")
         c.tag_lower(box, label)
-        if block in self._rowMap:       # follow along in the list; the selection itself stays
+        if play["spans"] and block in self._rowMap:   # follow along in the list; the selection stays
             row = self._rowMap.index(block)
             self.listbox.selection_clear(0, "end")
             self.listbox.selection_set(row)
@@ -1369,6 +1407,11 @@ class PlannerWindow(tk.Toplevel):
                                 activeforeground="#0b0d12", pady=7,
                                 font=("Segoe UI", 10, "bold"))
         self.simBtn.pack(side="left", fill="x", expand=True)
+        self.replayBtn = tk.Button(simRow, text="⟲  Replay run  (R)", command=self.toggleReplay,
+                                   state="disabled", bg="#2EFF8C", fg="#0b0d12", activebackground="#7dffb8",
+                                   activeforeground="#0b0d12", disabledforeground="#4a5a50", pady=7,
+                                   font=("Segoe UI", 10, "bold"))
+        self.replayBtn.pack(side="left", fill="x", expand=True, padx=(6, 0))
         tk.Label(simRow, text="speed", bg=FIELD_BG).pack(side="left", padx=(10, 4))
         self.simSpeedVar = tk.StringVar(value="1x")
         ttk.Combobox(simRow, textvariable=self.simSpeedVar, values=list(self.SIM_SPEEDS), width=5,
@@ -1832,6 +1875,8 @@ class PlannerWindow(tk.Toplevel):
         for seq in ("<s>", "<S>"):      # not while driving: S drives backwards then
             self.bind(seq, lambda e: None if self._typing() or self.driveMode
                       else self.toggleSimulation())
+        for seq in ("<r>", "<R>"):      # the last run's path, played back
+            self.bind(seq, lambda e: None if self._typing() or self.driveMode else self.toggleReplay())
         self.bind("<Escape>", lambda e: self.stopSimulation() if self.play
                   else self.finishAvoidPick(False) if self._picking()
                   else self.cancelPending() if self.pending
@@ -5270,8 +5315,7 @@ class PlannerWindow(tk.Toplevel):
             if name in grouped:
                 continue                # shown together in one box below
             default, kind = PARAM_SPEC[name]
-            label = {"odomFront": "front sensor", "odomLeft": "left sensor",
-                     "odomRight": "right sensor", "odomHeading": "fix heading",
+            label = {"odomBack": "back sensor", "odomLeft": "left sensor",
                      "waitLift": "Async", "maxCorrection": "max correction (in)",
                      "liftOnWay": "lift on the way", "getPinFromIntake": "get_pin_from_intake",
                      "intakeWaitMs": "intake wait (ms)", "confirmMs": "sensor wait (ms)",
@@ -5836,6 +5880,17 @@ class PlannerWindow(tk.Toplevel):
             self._stepPoses[self._stepT0[0]] = self.robotPose
         seconds = t - self._runT0
         self._runT0 = self._stepT0 = self._idleSince = None
+        if len(self._runRec) > 1 and seconds >= 0.3:   # keep what it drove, for Replay
+            # the step names come from what was uploaded; a run started on the brain may be another plan
+            flat = list(self._uploadList or []) if self._runWhich is not None else []
+            spans = self._uploadSpans if (self._runWhich == "ALL" and self._uploadSpans and
+                                          len(flat) == self._uploadSpans[-1][1]) else []
+            frames = [f if 0 <= f[4] < len(flat) else (*f[:4], 0) for f in self._runRec]
+            self.lastRun = dict(frames=frames, flat=flat if flat else [{"kind": ""}], spans=spans,
+                                seconds=seconds, status=status)
+            self._runRec = []
+            if not (self.play and self.play.get("replay")):
+                self._setPlayButtons()
         if self.saveLogVar.get():
             self._awaitLog = time.time()    # the robot should now send its recording
         if seconds >= 0.3:          # nothing real runs for less: that was the plan being cleared
@@ -5945,6 +6000,7 @@ class PlannerWindow(tk.Toplevel):
                 if self._runT0 is None:                       # a run begins
                     self._runT0 = now
                     self._stepT0, self._stepTimes, self._stepPoses = (idx, now), {}, {}
+                    self._runRec = []
                 elif self._stepT0 and idx != self._stepT0[0]:
                     self._stepTimes[self._stepT0[0]] = now - self._stepT0[1]
                     self._stepPoses[self._stepT0[0]] = self.robotPose
@@ -5958,6 +6014,8 @@ class PlannerWindow(tk.Toplevel):
                     self._idleSince = self._idleSince or now
                     if now - self._idleSince > 1.0:
                         self._endRun(self._idleSince, "CANCELLED")
+        if planKnown and status == "RUNNING" and self._runT0 is not None and self.robotPose:
+            self._runRec.append((now - self._runT0, *self.robotPose, idx))     # for Replay
         self.planStatus = (status, idx, count)
         if self.robotHealth.plan != self.planStatus:
             self.robotHealth.plan = self.planStatus

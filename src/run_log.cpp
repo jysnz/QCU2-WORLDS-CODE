@@ -101,7 +101,7 @@ volatile bool sendReady = false;
 int nSend = 0, nSendLines = 0, nLines = 0, sentSegs = 0, sentEvents = 0;
 
 bool pinSeen() {
-  const int mm = distanceReadRawMm(0);
+  const int mm = distanceReadRawMm(DISTANCE_CLAW);
   return mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
 }
 

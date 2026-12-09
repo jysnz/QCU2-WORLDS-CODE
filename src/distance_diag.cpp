@@ -24,7 +24,7 @@ const std::uint32_t BG = 0x0A0A0F, CARD = 0x161B22, CYAN = 0x00F0FF, ORANGE = 0x
 const std::uint32_t RED = 0xFF4D4D, GRAY = 0x777777, AXIS = 0x2D2D38, FOOTER_BG = 0x18181F, WHITE = 0xFFFFFF;
 
 const std::uint32_t STALE_MS = 1000;   // no frame for this long counts as stale
-const int MAX_RANGE_MM = 1200;         // VL53L0X range, used to scale the bar
+const int MAX_RANGE_MM = 2000;         // VL53L0X range in the ESP32's long-range mode, used to scale the bar
 const int VALUE_NO_TARGET = -1;
 const int VALUE_SENSOR_ERROR = -2;
 const int SLOTS = 3;                   // values per frame, fixed by the wire format
@@ -47,7 +47,7 @@ struct Link {
 
 pros::Mutex mtx;
 Link link;
-int offsetMm[SLOTS] = {DISTANCE_DEFAULT_OFFSET_MM, DISTANCE_DEFAULT_OFFSET_MM, DISTANCE_DEFAULT_OFFSET_MM};
+int offsetMm[SLOTS] = {DISTANCE_DEFAULT_OFFSETS_MM[0], DISTANCE_DEFAULT_OFFSETS_MM[1], DISTANCE_DEFAULT_OFFSETS_MM[2]};
 bool readerStarted = false;
 
 // Parses "<tag>:a,b,c". A single value (an older one-sensor sketch) fills the first slot.
@@ -113,20 +113,48 @@ void pump(const pros::Serial &serial, Link &L, char *buf, size_t cap, size_t &n,
 // ─── Calibration offsets, kept on the SD card ────────────────────────────────
 const char *kCalPath = "/usd/distance_cal.txt";
 
+// Files written before sensors 1 and 2 got their own default (0) hold the claw's -60 for them too, and no
+// "VERSION 2" line: in such a file a -60 for sensor 1 or 2 is that old default, not a calibration, and is skipped.
+// Since VERSION 3 the file also holds the DISTANCE_DEFAULT_OFFSETS_MM it was written under. When the code's are
+// different now (new offsets saved into the code and uploaded), the code wins: that sensor's offset is skipped.
+// Before VERSION 4 the claw was sensor 0 and the other two 1 and 2; now they are LEFT 0, BACK 1, CLAW 2 (the
+// ESP32 sends them in that order), so an older file's offsets are moved along: old 1 -> 0, old 2 -> 1, old 0 -> 2.
 void loadOffsets() {
     FILE *f = std::fopen(kCalPath, "r");
     if (!f) return;
     char line[64];
+    int version = 1;
+    int read[SLOTS] = {}, defaults[SLOTS] = {};
+    bool have[SLOTS] = {}, haveDefaults = false;
     while (std::fgets(line, sizeof(line), f)) {
         int i, v;
-        if (std::sscanf(line, "OFFSET %d %d", &i, &v) == 2 && i >= 0 && i < SLOTS) offsetMm[i] = std::clamp(v, -1000, 1000);
+        if (std::sscanf(line, "VERSION %d", &v) == 1) version = v;
+        else if (std::sscanf(line, "DEFAULTS %d %d %d", &defaults[0], &defaults[1], &defaults[2]) == SLOTS) haveDefaults = true;
+        else if (std::sscanf(line, "OFFSET %d %d", &i, &v) == 2 && i >= 0 && i < SLOTS) {
+            read[i] = std::clamp(v, -1000, 1000);
+            have[i] = true;
+        }
     }
     std::fclose(f);
+    for (int i = 1; i < SLOTS; i++) // the claw's old -60 written for the others too: not a calibration
+        if (version < 2 && have[i] && read[i] == DISTANCE_DEFAULT_OFFSET_MM) have[i] = false;
+    if (version < 4) { // old order (claw first) -> new order (claw last)
+        std::rotate(read, read + 1, read + SLOTS);
+        std::rotate(have, have + 1, have + SLOTS);
+        std::rotate(defaults, defaults + 1, defaults + SLOTS);
+    }
+    for (int i = 0; i < SLOTS; i++) {
+        if (!have[i]) continue;
+        if (haveDefaults && defaults[i] != DISTANCE_DEFAULT_OFFSETS_MM[i]) continue;
+        offsetMm[i] = read[i];
+    }
 }
 
 bool saveOffsets() {
     FILE *f = std::fopen(kCalPath, "w");
     if (!f) return false;
+    std::fprintf(f, "VERSION 4\nDEFAULTS %d %d %d\n", DISTANCE_DEFAULT_OFFSETS_MM[0], DISTANCE_DEFAULT_OFFSETS_MM[1],
+                 DISTANCE_DEFAULT_OFFSETS_MM[2]);
     for (int i = 0; i < SLOTS; i++) std::fprintf(f, "OFFSET %d %d\n", i, offsetMm[i]);
     std::fclose(f);
     return true;
@@ -211,8 +239,8 @@ const char *stateHint(State s) {
     case State::BAD_DATA: return "Bytes arrive but do not parse: check the baud rate, or swap RS-485 A and B.";
     case State::STALE: return "Frames stopped: the ESP32 reset, or a cable came loose.";
     case State::NOT_FOUND: return "The ESP32 is alive but no VL53L0X answers: check SDA (21) and SCL (22).";
-    case State::OUT_OF_RANGE: return "ESP32 and sensor are fine: put an object within 1.2 m.";
-    case State::OK: return "Working. Offset -60 by default: a reading of 60 mm shows as 0. SET REF re-calibrates.";
+    case State::OUT_OF_RANGE: return "ESP32 and sensor are fine: put an object within 2 m.";
+    case State::OK: return "Working. Sensor not at the robot's edge? Tap OFFSET and type how far.";
     }
     return "";
 }
@@ -234,14 +262,54 @@ bool inRect(const Rect &r, int x, int y) { return x >= r.x0 && x <= r.x1 && y >=
 
 Canvas frame;
 const Rect kBack = {396, 14, 468, 40};
-const Rect kClaw = {345, 57, 466, 81}; // claw state; a tap toggles the claw by hand
+const Rect kCounters = {196, 57, 339, 81}; // the link numbers; a tap resets them
+const Rect kClaw = {345, 57, 466, 81};     // claw state; a tap toggles the claw by hand
 const int kCardY0 = 88, kCardY1 = 170;
 const Rect kPanel = {5, 176, 475, 214};
-const Rect kMinus = {12, 181, 44, 209};
-const Rect kPlus = {128, 181, 160, 209};
-const Rect kSet = {170, 181, 252, 209};
-const Rect kClear = {260, 181, 330, 209};
-const Rect kReset = {338, 181, 466, 209};
+const Rect kMinus = {12, 181, 40, 209};
+const Rect kPlus = {116, 181, 144, 209};
+const Rect kSet = {150, 181, 212, 209};
+const Rect kOffset = {220, 181, 380, 209}; // the selected sensor's offset; a tap opens the number pad
+const Rect kClear = {388, 181, 466, 209};
+
+// The number pad for typing an offset: over everything between the header and the footer while it is open.
+// Keys 0..11: 1 2 3 4 5 +/- on the first row, 6 7 8 9 0 DEL on the second.
+const Rect kPad = {5, 55, 475, 214};
+const Rect kPadValue = {190, 61, 466, 89};
+const Rect kPadCancel = {14, 172, 236, 208};
+const Rect kPadOk = {244, 172, 466, 208};
+const char *const kPadLabels[12] = {"1", "2", "3", "4", "5", "+/-", "6", "7", "8", "9", "0", "DEL"};
+const int kPadDigits = 4; // at most 4 digits; the offset is clamped to +-1000 anyway
+const char *kPadHint = "Added to every reading: 40 mm inside the robot = -40, 10 mm sticking out = +10.";
+
+Rect padKey(int k) {
+    const int w = 70, gap = 6;
+    int x0 = 14 + (k % 6) * (w + gap), y0 = 96 + (k / 6) * 38;
+    return {x0, y0, x0 + w, y0 + 32};
+}
+
+// One key on the number pad: appends a digit (a lone 0 is replaced), flips the sign, or deletes the last character.
+void padPress(char *typed, size_t cap, int k) {
+    size_t len = std::strlen(typed);
+    const bool neg = typed[0] == '-';
+    if (k == 5) { // +/-
+        if (neg) std::memmove(typed, typed + 1, len);
+        else if (len + 1 < cap) {
+            std::memmove(typed + 1, typed, len + 1);
+            typed[0] = '-';
+        }
+    } else if (k == 11) { // DEL
+        if (len) typed[len - 1] = '\0';
+    } else {
+        const char d = k < 5 ? (char)('1' + k) : k == 10 ? '0' : (char)('6' + (k - 6));
+        const size_t digits = len - (neg ? 1 : 0);
+        if (digits == 1 && typed[len - 1] == '0') typed[len - 1] = d; // "0" then "5" is 5, not 05
+        else if (digits < (size_t)kPadDigits && len + 1 < cap) {
+            typed[len] = d;
+            typed[len + 1] = '\0';
+        }
+    }
+}
 
 Rect cardRect(int i) {
     const int x0 = 15, x1 = 465, gap = 8;
@@ -264,9 +332,7 @@ void drawCard(int i, const Link &L, bool live, bool selected) {
     int shown = calibrated(L.filtered[i], offsetMm[i]);
 
     frame.card(r.x0, r.y0, r.x1, r.y1, 8, CARD, selected ? CYAN : AXIS);
-    char title[16];
-    std::snprintf(title, sizeof(title), N > 1 ? "SENSOR %d" : "VL53L0X", i + 1);
-    frame.text(FONT_SMALL, r.x0 + 12, r.y0 + 8, title, selected ? CYAN : WHITE);
+    frame.text(FONT_SMALL, r.x0 + 12, r.y0 + 8, DISTANCE_SENSOR_NAMES[i], selected ? CYAN : WHITE);
 
     const char *tag = valid ? "OK" : ss == State::OUT_OF_RANGE ? "OUT OF RANGE" : ss == State::NOT_FOUND ? "NO SENSOR" : "NO DATA";
     std::uint32_t accent = valid ? GREEN : (ss == State::NOT_FOUND ? RED : ss == State::OUT_OF_RANGE ? ORANGE : GRAY);
@@ -292,7 +358,7 @@ void drawCard(int i, const Link &L, bool live, bool selected) {
     frame.text(FONT_SMALL, tx, ty, buf, GRAY);
     if (wide) std::snprintf(buf, sizeof(buf), "offset %+d mm", offsetMm[i]);
     else std::snprintf(buf, sizeof(buf), "%+d mm", offsetMm[i]);
-    frame.text(FONT_SMALL, wide ? tx + 110 : r.x1 - 12, ty, buf, offsetMm[i] != DISTANCE_DEFAULT_OFFSET_MM ? ORANGE : GRAY,
+    frame.text(FONT_SMALL, wide ? tx + 110 : r.x1 - 12, ty, buf, offsetMm[i] != DISTANCE_DEFAULT_OFFSETS_MM[i] ? ORANGE : GRAY,
                wide ? Canvas::LEFT : Canvas::RIGHT);
 
     // range bar
@@ -304,9 +370,51 @@ void drawCard(int i, const Link &L, bool live, bool selected) {
     }
 }
 
-void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note) {
+// The footer when no note is showing: what the status means. When the link works but some sensors are off (the
+// ESP32 sends -2: it could not start them), it names those instead. Returns true for that warning.
+bool footerHint(const Link &L, State st, bool live, char *out, size_t cap) {
+    std::snprintf(out, cap, "%s", stateHint(st));
+    if (!live || st == State::NOT_FOUND) return false; // all of them off: stateHint already says so
+    char names[64] = "";
+    size_t used = 0;
+    for (int i = 0; i < N; i++) {
+        if (sensorState(L.filtered[i]) != State::NOT_FOUND || used >= sizeof(names)) continue;
+        used += std::snprintf(names + used, sizeof(names) - used, "%s%s", used ? ", " : "", DISTANCE_SENSOR_NAMES[i]);
+    }
+    if (!used) return false;
+    std::snprintf(out, cap, "%s OFF on the ESP32: its Serial Monitor (115200) says why.", names);
+    return true;
+}
+
+// The number pad, for typing the selected sensor's offset. Until a key is pressed the field shows the offset the
+// sensor has now, in gray (a placeholder): OK with nothing typed keeps it.
+void drawPad(int sel, const char *typed) {
+    frame.card(kPad.x0, kPad.y0, kPad.x1, kPad.y1, 8, CARD, CYAN);
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%s OFFSET", DISTANCE_SENSOR_NAMES[sel]);
+    frame.text(FONT_MEDIUM, 16, 66, buf, CYAN);
+    frame.card(kPadValue.x0, kPadValue.y0, kPadValue.x1, kPadValue.y1, 6, BG, typed[0] ? CYAN : AXIS);
+    if (typed[0]) std::snprintf(buf, sizeof(buf), "%s mm", typed);
+    else std::snprintf(buf, sizeof(buf), "%+d mm", offsetMm[sel]);
+    frame.text(FONT_MEDIUM, kPadValue.x1 - 12, kPadValue.y0 + 5, buf, typed[0] ? WHITE : GRAY, Canvas::RIGHT);
+    for (int k = 0; k < 12; k++) {
+        Rect r = padKey(k);
+        frame.fillRoundRect(r.x0, r.y0, r.x1, r.y1, 6, AXIS);
+        frame.text(FONT_MEDIUM, (r.x0 + r.x1) / 2, r.y0 + 7, kPadLabels[k], k == 5 || k == 11 ? CYAN : WHITE, Canvas::CENTER);
+    }
+    button(kPadCancel, "CANCEL", AXIS, WHITE);
+    button(kPadOk, typed[0] ? "OK (save)" : "OK (keep)", GREEN, 0x000000);
+}
+
+void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note, const char *typed) {
     State st = classify(L, nowMs);
     bool live = st == State::OK || st == State::OUT_OF_RANGE || st == State::NOT_FOUND;
+    char hint[128];
+    bool warn = footerHint(L, st, live, hint, sizeof(hint));
+    if (typed) {
+        std::snprintf(hint, sizeof(hint), "%s", kPadHint);
+        warn = false;
+    }
 
     frame.fillRect(0, 0, Canvas::W, Canvas::H, BG);
     frame.fillRoundRect(5, 5, 475, 50, 8, CYAN);
@@ -317,50 +425,74 @@ void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note
     frame.fillRoundRect(kBack.x0, kBack.y0, kBack.x1, kBack.y1, 6, BG);
     frame.text(FONT_SMALL, kBack.x0 + 12, kBack.y0 + 7, "< BACK", 0xCCCCCC);
 
-    // status pill + link numbers
-    frame.fillRoundRect(15, 57, 190, 81, 8, stateColor(st));
-    frame.text(FONT_SMALL, 102, 63, stateName(st), 0x000000, Canvas::CENTER);
-    char info[64];
-    std::snprintf(info, sizeof(info), "%.0f/s  %lu frames  %lu bad", L.fps, (unsigned long)L.frames, (unsigned long)L.badLines);
-    frame.text(FONT_SMALL, 200, 63, info, GRAY);
-    // the claw: it closes by itself when the reading is 0..ClawAutoGrab::MAX_MM (60) mm (see the page loop); tap to toggle it
-    bool clawOn = clawPistonExtended();
-    frame.fillRoundRect(kClaw.x0, kClaw.y0, kClaw.x1, kClaw.y1, 8, clawOn ? GREEN : AXIS);
-    frame.text(FONT_SMALL, (kClaw.x0 + kClaw.x1) / 2, kClaw.y0 + 6, clawOn ? "CLAW ON" : "CLAW OFF", clawOn ? 0x000000 : WHITE,
-               Canvas::CENTER);
+    if (typed) {
+        drawPad(sel, typed);
+    } else {
+        // status pill + link numbers (a tap on them resets them)
+        frame.fillRoundRect(15, 57, 190, 81, 8, stateColor(st));
+        frame.text(FONT_SMALL, 102, 63, stateName(st), 0x000000, Canvas::CENTER);
+        char info[64];
+        std::snprintf(info, sizeof(info), "%.0f/s  %lu frames  %lu bad", L.fps, (unsigned long)L.frames, (unsigned long)L.badLines);
+        frame.card(kCounters.x0, kCounters.y0, kCounters.x1, kCounters.y1, 8, BG, AXIS);
+        frame.text(FONT_SMALL, (kCounters.x0 + kCounters.x1) / 2, 63, info, GRAY, Canvas::CENTER);
+        // the claw: it closes by itself when the reading is 0..ClawAutoGrab::MAX_MM (60) mm (see the page loop); tap to toggle it
+        bool clawOn = clawPistonExtended();
+        frame.fillRoundRect(kClaw.x0, kClaw.y0, kClaw.x1, kClaw.y1, 8, clawOn ? GREEN : AXIS);
+        frame.text(FONT_SMALL, (kClaw.x0 + kClaw.x1) / 2, kClaw.y0 + 6, clawOn ? "CLAW ON" : "CLAW OFF", clawOn ? 0x000000 : WHITE,
+                   Canvas::CENTER);
 
-    for (int i = 0; i < N; i++) drawCard(i, L, live, i == sel);
+        for (int i = 0; i < N; i++) drawCard(i, L, live, i == sel);
 
-    // calibration panel
-    frame.card(kPanel.x0, kPanel.y0, kPanel.x1, kPanel.y1, 8, CARD, AXIS);
-    button(kMinus, "-", AXIS, WHITE);
-    char refText[24];
-    std::snprintf(refText, sizeof(refText), "REF %d mm", ref);
-    frame.text(FONT_SMALL, (kMinus.x1 + kPlus.x0) / 2, kPanel.y0 + 13, refText, WHITE, Canvas::CENTER);
-    button(kPlus, "+", AXIS, WHITE);
-    bool canSet = st == State::OK && sensorState(L.filtered[sel]) == State::OK;
-    button(kSet, "SET REF", canSet ? GREEN : AXIS, canSet ? 0x000000 : GRAY);
-    button(kClear, "DEFAULT", AXIS, offsetMm[sel] != DISTANCE_DEFAULT_OFFSET_MM ? ORANGE : GRAY);
-    button(kReset, "RESET COUNTERS", AXIS, 0xDDDDDD);
+        // calibration panel: REF - / +, SET REF, the offset field, DEFAULT
+        frame.card(kPanel.x0, kPanel.y0, kPanel.x1, kPanel.y1, 8, CARD, AXIS);
+        button(kMinus, "-", AXIS, WHITE);
+        char refText[24];
+        std::snprintf(refText, sizeof(refText), "REF %d mm", ref);
+        frame.text(FONT_SMALL, (kMinus.x1 + kPlus.x0) / 2, kPanel.y0 + 13, refText, WHITE, Canvas::CENTER);
+        button(kPlus, "+", AXIS, WHITE);
+        bool canSet = st == State::OK && sensorState(L.filtered[sel]) == State::OK;
+        button(kSet, "SET REF", canSet ? GREEN : AXIS, canSet ? 0x000000 : GRAY);
+        const bool isDefault = offsetMm[sel] == DISTANCE_DEFAULT_OFFSETS_MM[sel];
+        frame.card(kOffset.x0, kOffset.y0, kOffset.x1, kOffset.y1, 6, BG, CYAN);
+        frame.text(FONT_SMALL, kOffset.x0 + 10, kOffset.y0 + 8, "OFFSET", GRAY);
+        char offText[24];
+        std::snprintf(offText, sizeof(offText), "%+d mm", offsetMm[sel]);
+        frame.text(FONT_SMALL, kOffset.x1 - 10, kOffset.y0 + 8, offText, isDefault ? WHITE : ORANGE, Canvas::RIGHT);
+        button(kClear, "DEFAULT", AXIS, isDefault ? GRAY : ORANGE);
+    }
 
     // footer: a note about the last action, or what the current status means
     frame.fillRect(0, 218, Canvas::W, Canvas::H, FOOTER_BG);
-    frame.text(FONT_SMALL, 10, 223, note[0] ? note : stateHint(st), note[0] ? GREEN : (st == State::OK ? GRAY : stateColor(st)));
+    frame.text(FONT_SMALL, 10, 223, note[0] ? note : hint,
+               note[0] ? GREEN : typed ? 0xCCCCCC : warn ? ORANGE : (st == State::OK ? GRAY : stateColor(st)));
     frame.present();
 
     // The laptop window draws this page from one line:
     //   RUI|DISTANCE|<link state>|<card state>|<fps>|<frames>|<bad>|<shown mm>|<raw mm>|<offset>|<default?>|<ref>|
-    //                <claw on?>|<can set ref?>|<footer is a note?>|<footer text>          (-1 = no value; the card state is -1 = no data)
+    //                <claw on?>|<can set ref?>|<footer: 0 status, 1 note, 2 warning>|<selected sensor>|<cards>|<pad>|
+    //                <footer text>
+    // (the numbers after <card state> are the selected sensor's; -1 = no value; a card state of 0 = no data).
+    // <cards> is one "<name>,<card state>,<shown mm>,<raw mm>,<offset>,<default?>" per sensor, joined by ';'.
+    // <pad> is empty while the number pad is closed, else "K" and what has been typed ("K", "K-4", "K-40").
     {
+        char cards[200] = "";
+        size_t used = 0;
+        for (int i = 0; i < N && used < sizeof(cards); i++) {
+            State s = live ? sensorState(L.filtered[i]) : State::NO_DATA;
+            used += std::snprintf(cards + used, sizeof(cards) - used, "%s%s,%d,%d,%d,%d,%d", i ? ";" : "", DISTANCE_SENSOR_NAMES[i],
+                                  (int)s, s == State::OK ? calibrated(L.filtered[i], offsetMm[i]) : -1,
+                                  (L.haveRaw && live && L.raw[i] >= 0) ? L.raw[i] : -1, offsetMm[i],
+                                  offsetMm[i] == DISTANCE_DEFAULT_OFFSETS_MM[i] ? 1 : 0);
+        }
         State cs = live ? sensorState(L.filtered[sel]) : State::NO_DATA;
         int shown = cs == State::OK ? calibrated(L.filtered[sel], offsetMm[sel]) : -1;
         int rawMm = (L.haveRaw && live && L.raw[sel] >= 0) ? L.raw[sel] : -1;
         bool canSet = st == State::OK && cs == State::OK;
-        char line[300];
-        std::snprintf(line, sizeof(line), "RUI|DISTANCE|%d|%d|%.0f|%lu|%lu|%d|%d|%d|%d|%d|%d|%d|%d|%s", (int)st, (int)cs, L.fps,
-                      (unsigned long)L.frames, (unsigned long)L.badLines, shown, rawMm, offsetMm[sel],
-                      offsetMm[sel] == DISTANCE_DEFAULT_OFFSET_MM ? 1 : 0, ref, clawPistonExtended() ? 1 : 0, canSet ? 1 : 0,
-                      note[0] ? 1 : 0, note[0] ? note : stateHint(st));
+        char line[512];
+        std::snprintf(line, sizeof(line), "RUI|DISTANCE|%d|%d|%.0f|%lu|%lu|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s%s|%s", (int)st, (int)cs,
+                      L.fps, (unsigned long)L.frames, (unsigned long)L.badLines, shown, rawMm, offsetMm[sel],
+                      offsetMm[sel] == DISTANCE_DEFAULT_OFFSETS_MM[sel] ? 1 : 0, ref, clawPistonExtended() ? 1 : 0, canSet ? 1 : 0,
+                      note[0] ? 1 : warn ? 2 : 0, sel, cards, typed ? "K" : "", typed ? typed : "", note[0] ? note : hint);
         driverMenuPublish(line);
     }
 }
@@ -375,13 +507,40 @@ void distanceStartReader() {
     static pros::Task reader(readerTask, nullptr, "distance link");
 }
 
-char distanceHealth() {
+char distanceHealth(int sensor) {
+    if (sensor < 0 || sensor >= SLOTS) return 'F';
     const auto data = snapshot();
     if (data.portError || !data.bytes) return 'X';
     if (!data.frames) return 'B';
     if (pros::millis() - data.lastFrameMs > 300) return 'S'; // same freshness as distanceReadMm
-    if (data.filtered[0] == VALUE_SENSOR_ERROR) return 'F';
-    return data.filtered[0] == VALUE_NO_TARGET ? 'O' : 'G';
+    if (data.filtered[sensor] == VALUE_SENSOR_ERROR) return 'F';
+    return data.filtered[sensor] == VALUE_NO_TARGET ? 'O' : 'G';
+}
+
+float distanceAverageMm(int sensor, int samples, int timeoutMs, int maxSpreadMm) {
+    if (sensor < 0 || sensor >= SLOTS || samples < 1) return -1;
+    distanceStartReader();
+    const std::uint32_t began = pros::millis();
+    std::uint32_t seenFrames = snapshot().frames; // only frames that arrive after the call count
+    int got = 0, lo = 0, hi = 0;
+    long sum = 0;
+    while (got < samples && (int)(pros::millis() - began) < timeoutMs) {
+        const Link L = snapshot();
+        if (L.frames != seenFrames) {
+            seenFrames = L.frames;
+            const int v = L.haveRaw ? L.raw[sensor] : L.filtered[sensor];
+            if (v >= 0) { // a no-target reading in between is skipped, not averaged
+                const int mm = calibrated(v, offsetMm[sensor]);
+                lo = got ? std::min(lo, mm) : mm;
+                hi = got ? std::max(hi, mm) : mm;
+                sum += mm;
+                got++;
+            }
+        }
+        pros::delay(5);
+    }
+    if (got < samples || hi - lo > maxSpreadMm) return -1;
+    return (float)sum / got;
 }
 
 void distanceSensorHealth(char (&codes)[4]) {
@@ -412,11 +571,19 @@ int distanceReadRawMm(int sensor, int maxAgeMs) {
 
 int distanceOffsetMm(int sensor) { return sensor >= 0 && sensor < SLOTS ? offsetMm[sensor] : 0; }
 
-void setDistanceOffsetMm(int sensor, int offset) {
-    if (sensor < 0 || sensor >= SLOTS) return;
+namespace {
+// Sets a sensor's offset and saves them all; false when the SD card could not be written (no card in the brain):
+// the offset then holds only until the program restarts.
+bool storeOffset(int sensor, int offset) {
+    if (sensor < 0 || sensor >= SLOTS) return false;
     offsetMm[sensor] = std::clamp(offset, -1000, 1000);
-    saveOffsets();
+    return saveOffsets();
 }
+
+const char *savedText(bool saved) { return saved ? "(saved)" : "(no SD card: until restart)"; }
+} // namespace
+
+void setDistanceOffsetMm(int sensor, int offset) { storeOffset(sensor, offset); }
 
 // ─── The page ────────────────────────────────────────────────────────────────
 void distanceDiagControl() {
@@ -425,6 +592,8 @@ void distanceDiagControl() {
 
     int sel = 0, ref = 100;
     char note[64] = "";
+    bool typing = false; // the number pad is open
+    char typed[8] = "";  // what has been typed on it ("-40")
     std::uint32_t noteUntilMs = 0, lastDrawMs = 0;
     bool wasTouched = true; // a touch already down when the page opens is not a tap
     ClawAutoGrab autoClaw;
@@ -445,14 +614,39 @@ void distanceDiagControl() {
         }
         std::uint32_t now = pros::millis();
 
+        const bool redraw = tap;
         if (tap) {
-            Link L = snapshot();
             if (inRect(kBack, tx, ty)) {
                 controller.rumble(".");
                 return;
             }
+            if (typing) {
+                // the number pad covers the page: only its keys count
+                for (int k = 0; k < 12; k++)
+                    if (inRect(padKey(k), tx, ty)) padPress(typed, sizeof(typed), k);
+                if (inRect(kPadCancel, tx, ty)) typing = false;
+                if (inRect(kPadOk, tx, ty)) {
+                    typing = false;
+                    if (std::strpbrk(typed, "0123456789")) {
+                        const bool saved = storeOffset(sel, std::atoi(typed));
+                        std::snprintf(note, sizeof(note), "%s offset set to %+d mm %s", DISTANCE_SENSOR_NAMES[sel], offsetMm[sel],
+                                      savedText(saved));
+                    } else {
+                        std::snprintf(note, sizeof(note), "%s offset unchanged (%+d mm)", DISTANCE_SENSOR_NAMES[sel], offsetMm[sel]);
+                    }
+                    noteUntilMs = now + 3000;
+                }
+                tap = false; // handled
+            }
+        }
+        if (tap) {
+            Link L = snapshot();
             for (int i = 0; i < N; i++)
                 if (inRect(cardRect(i), tx, ty)) sel = i;
+            if (inRect(kOffset, tx, ty)) {
+                typing = true;
+                typed[0] = '\0';
+            }
             if (inRect(kClaw, tx, ty)) {
                 toggleClawPiston();
                 std::snprintf(note, sizeof(note), clawPistonExtended() ? "Claw ON (by hand)" : "Claw OFF (by hand)");
@@ -463,19 +657,21 @@ void distanceDiagControl() {
             if (inRect(kSet, tx, ty)) {
                 if (classify(L, now) == State::OK && sensorState(L.filtered[sel]) == State::OK) {
                     // offset = what it should read - what it reads (without any earlier offset)
-                    setDistanceOffsetMm(sel, ref - L.filtered[sel]);
-                    std::snprintf(note, sizeof(note), "Offset set to %+d mm (saved)", offsetMm[sel]);
+                    const bool saved = storeOffset(sel, ref - L.filtered[sel]);
+                    std::snprintf(note, sizeof(note), "%s offset set to %+d mm %s", DISTANCE_SENSOR_NAMES[sel], offsetMm[sel],
+                                  savedText(saved));
                 } else {
                     std::snprintf(note, sizeof(note), "No reading to calibrate with: fix the status first.");
                 }
                 noteUntilMs = now + 3000;
             }
             if (inRect(kClear, tx, ty)) {
-                setDistanceOffsetMm(sel, DISTANCE_DEFAULT_OFFSET_MM);
-                std::snprintf(note, sizeof(note), "Offset back to the default %+d mm (saved)", DISTANCE_DEFAULT_OFFSET_MM);
+                const bool saved = storeOffset(sel, DISTANCE_DEFAULT_OFFSETS_MM[sel]);
+                std::snprintf(note, sizeof(note), "%s offset back to the default %+d mm %s", DISTANCE_SENSOR_NAMES[sel],
+                              DISTANCE_DEFAULT_OFFSETS_MM[sel], savedText(saved));
                 noteUntilMs = now + 3000;
             }
-            if (inRect(kReset, tx, ty)) {
+            if (inRect(kCounters, tx, ty)) {
                 mtx.take();
                 link.frames = link.badLines = link.bytes = 0;
                 link.fps = 0;
@@ -488,7 +684,7 @@ void distanceDiagControl() {
         }
         updateLiftLimitSwitch();
         // The diagnostic closes the claw in the pickup range without raising the lift.
-        if (autoClaw.update(distanceReadMm(0), liftInClawPickupRange(), !clawPistonExtended(), false, now)) {
+        if (autoClaw.update(distanceReadMm(DISTANCE_CLAW), liftInClawPickupRange(), !clawPistonExtended(), false, now)) {
             setClawPiston(false); // OFF = close on the object
             std::snprintf(note, sizeof(note), "In the claw (0-%d mm): claw OFF (grab)", ClawAutoGrab::MAX_MM);
             noteUntilMs = now + 3000;
@@ -496,9 +692,9 @@ void distanceDiagControl() {
         }
         if (note[0] && now >= noteUntilMs) note[0] = '\0';
 
-        if (now - lastDrawMs >= 100 || tap) {
+        if (now - lastDrawMs >= 100 || redraw) {
             lastDrawMs = now;
-            draw(snapshot(), now, sel, ref, note);
+            draw(snapshot(), now, sel, ref, note, typing ? typed : nullptr);
         }
         pros::delay(20);
     }

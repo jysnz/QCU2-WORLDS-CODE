@@ -30,6 +30,8 @@ void wag_galawin_v2();
 void new_route();
 void new_route_copy_real();
 void ner();
+void finalllllllllllllllll();
+void finallll_skills();
 void runAutonomous();
 void skills();
 void skillsV1();

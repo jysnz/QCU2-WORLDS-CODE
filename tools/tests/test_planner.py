@@ -2067,11 +2067,14 @@ class Blocks(unittest.TestCase):
 
     def test_odom_reset_round_trips(self):
         b = pc.new_block("odomReset", odomLeft="NO", maxCorrection=3.5)
-        self.assertEqual(pc.block_code(b), "odomReset(true, false, true, 3.5, true);")
+        self.assertEqual(pc.block_code(b), "odomReset(true, false, 3.5);")
         self.assertEqual(pc.parse_auto_line(pc.block_code(b)), b)
         self.assertEqual(pc.block_to_plan_add(b).split()[2], str(pc.KINDS.index("odomReset")))
         self.assertEqual(pc.KINDS.index("odomReset"), 16)     # == StepKind::ODOM_RESET on the brain
-        self.assertIn(" 5 0 127 0 3.50 ", pc.block_to_plan_add(b))   # dirIdx mask 1 + 4
+        self.assertIn(" 1 1 127 0 3.50 ", pc.block_to_plan_add(b))   # dirIdx mask 1 (front), heading left alone
+        # the old five-argument form still loads, without the right sensor and heading fix
+        self.assertEqual(pc.parse_auto_line("odomReset(true, false, true, 3.5, true);"), b)
+        self.assertNotIn("odomRight", pc.new_block("odomReset", odomRight="YES", odomHeading="YES"))
 
     def test_go_to_pin_sensor_flags_round_trip(self):
         # defaults export exactly as before (no extra arguments)
@@ -2145,10 +2148,17 @@ class Blocks(unittest.TestCase):
         with patch.dict(pc.PLAN_CTX, pinSensor=True):
             self.assertEqual(pc.block_to_plan_add(b).split()[9], "0")
 
-    def test_mirror_swaps_odom_reset_sides(self):
+    def test_mirror_keeps_odom_reset_sensors(self):
+        # only BACK and LEFT exist: a mirror cannot move the left sensor to the right side
         b = pc.new_block("odomReset", odomLeft="NO")
         out, _ = pc.flip_plan([b], START, "mirror")
-        self.assertEqual((out[0]["odomLeft"], out[0]["odomRight"]), ("YES", "NO"))
+        self.assertEqual((out[0]["odomBack"], out[0]["odomLeft"]), ("YES", "NO"))
+
+    def test_odom_reset_front_sensor_loads_as_back(self):
+        # plans saved when sensor 1 was called the front sensor
+        b = pc.new_block("odomReset", odomFront="NO")
+        self.assertNotIn("odomFront", b)
+        self.assertEqual(b["odomBack"], "NO")
 
     def test_export_has_no_nan(self):
         self.assertNotIn("nan", pc.export_code(route(), START).lower())

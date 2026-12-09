@@ -543,7 +543,7 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
       Stop why = Stop::Done;
       bool stop = false;
       if (watch != Watch::None && sensing && now - began >= CLAW_OPEN_SETTLE_MS) {
-        const int mm = distanceReadRawMm(0);
+        const int mm = distanceReadRawMm(DISTANCE_CLAW);
         const bool inClaw = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
         if (inClaw && !zone) zoneSince = now;
         zone = inClaw;
@@ -684,7 +684,7 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
       const float err = wrap180(std::atan2(x - p.x, y - p.y) * degrees - p.theta);
       // (not while turning on the spot: the beam sweeps across other pins then)
       if (sensing && now - began >= CLAW_OPEN_SETTLE_MS && std::fabs(err) < AP_TURN_FIRST_DEG) {
-        const int mm = distanceReadRawMm(0);
+        const int mm = distanceReadRawMm(DISTANCE_CLAW);
         const bool inClaw = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
         if (inClaw && !zone) zoneSince = now;
         zone = inClaw;
@@ -1018,7 +1018,7 @@ bool pinPickup(bool fromIntake, int waitMs, bool useSensor, bool stopIfNoPin, bo
   const uint32_t began = pros::millis();
   while (!stopped() && !detected && pros::millis() - began < static_cast<uint32_t>(std::max(0, waitMs))) {
     if (sensing) {
-      const int mm = distanceReadRawMm(0);
+      const int mm = distanceReadRawMm(DISTANCE_CLAW);
       detected = mm >= 0 && mm <= ClawAutoGrab::MAX_MM;
     }
     if (!detected) pros::delay(10);
@@ -1457,7 +1457,7 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
     wasClawPistonBtn = clawPistonHeld;
     if (CLAW_AUTO_GRAB) {
       bool busy = nudgeActive || liftTuningManualLiftBlocked();
-      autoGrabMm = distanceReadRawMm(0); // raw: the filtered value lags
+      autoGrabMm = distanceReadRawMm(DISTANCE_CLAW); // raw: the filtered value lags
       if (autoGrab.update(autoGrabMm, liftInPickupRange, !clawPistonExtended(), busy, nowMs)) {
         setClawPiston(false); // OFF = close on the object
         raiseLift(nowMs);

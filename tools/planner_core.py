@@ -898,10 +898,10 @@ PARAM_SPEC = {
     "grab": ("ON", ["ON", "OFF"]),                 # autoGrabPin: the IR sensor closes the claws
     "clawWhich": ("CLAW", CLAW_WHICH), "clawState": ("ON", CLAW_STATES),
     # odomReset: which wall sensors to trust (they must face a bare wall), and the biggest correction
-    # accepted (a reading further from odometry than this is treated as an obstacle and ignored)
-    "odomFront": ("YES", ["YES", "NO"]), "odomLeft": ("YES", ["YES", "NO"]),
-    "odomRight": ("YES", ["YES", "NO"]), "maxCorrection": (4.0, "num"),
-    "odomHeading": ("YES", ["YES", "NO"]),         # odomReset: also correct the heading (needs left + right)
+    # accepted (a reading further from odometry than this is treated as an obstacle and ignored). The robot
+    # has two wall sensors, BACK and LEFT (DISTANCE_BACK / DISTANCE_LEFT on the brain); the heading stays the IMU's.
+    "odomBack": ("YES", ["YES", "NO"]), "odomLeft": ("YES", ["YES", "NO"]),
+    "maxCorrection": (4.0, "num"),
 }
 KIND_PARAMS = {
     "turnToHeading": ["theta", "timeout", "direction", "maxSpeed", "minSpeed", "earlyExitRange"],
@@ -953,7 +953,7 @@ KIND_PARAMS = {
                       "homeAsync", "level", "waitLift", "minSpeed",
                       "maxSpeed", "push", "timeout"],
     # correct x/y from the wall distance (VL53L0X front / left / right); heading stays the IMU's
-    "odomReset": ["odomFront", "odomLeft", "odomRight", "maxCorrection", "odomHeading"],
+    "odomReset": ["odomBack", "odomLeft", "maxCorrection"],
     # drive to (x, y) on odometry (forwards / backwards) at maxSpeed, slowing to minSpeed near it, and on at
     # minSpeed until the drive stalls against the wall; push on a moment to square up, then call that spot
     # (x, y, theta): the odometry is reset to the pose typed or placed here. No stall within the timeout (or one
@@ -1017,6 +1017,11 @@ def new_block(kind, **overrides):
     if kind == "shootAtGoal":   # starts at what the window's path spacing gave before this was a setting
         b["earlyExitRange"] = float(PLAN_CTX["exit"])
     b.update(overrides)
+    if kind == "odomReset":     # plans saved when there was a right sensor, a heading fix or a front sensor
+        b.pop("odomRight", None)
+        b.pop("odomHeading", None)
+        if "odomFront" in b:    # plans saved before the front sensor became the back sensor
+            b["odomBack"] = b.pop("odomFront")
     return b
 
 
@@ -1105,8 +1110,7 @@ def block_code(b):
         return f"pinAutoGrabEnable({'true' if b['grab'] == 'ON' else 'false'});"
     if k == "odomReset":
         flag = lambda n: "true" if b.get(n, "YES") == "YES" else "false"
-        return (f"odomReset({flag('odomFront')}, {flag('odomLeft')}, {flag('odomRight')}, "
-                f"{b.get('maxCorrection', 4.0):.1f}, {flag('odomHeading')});")
+        return f"odomReset({flag('odomBack')}, {flag('odomLeft')}, {b.get('maxCorrection', 4.0):.1f});"
     fwd = "true" if b.get("forwards", True) else "false"
     if k == "goToPin":
         # the trailing wallPin, useVision, useIR arguments are only written when one of them
@@ -1229,10 +1233,8 @@ def block_summary(b):
     if k == "autoGrabPin":
         return f"autoGrabPin {b['grab']}"
     if k == "odomReset":
-        used = "".join(c for c, n in (("F", "odomFront"), ("L", "odomLeft"), ("R", "odomRight"))
-                       if b.get(n, "YES") == "YES")
-        return (f"odomReset {used or '-'} (max {b.get('maxCorrection', 4.0):g} in)"
-                + (" +hdg" if b.get("odomHeading", "YES") == "YES" else ""))
+        used = "".join(c for c, n in (("B", "odomBack"), ("L", "odomLeft")) if b.get(n, "YES") == "YES")
+        return f"odomReset {used or '-'} (max {b.get('maxCorrection', 4.0):g} in)"
     if k == "pinPickup":
         how = ("intake" if b["getPinFromIntake"] else "no sensor" if not b["useSensor"]
                else "sensor, stop if none" if b["stopIfNoPin"] else "sensor")
@@ -1297,11 +1299,10 @@ def block_to_plan_add(b):
             k, (CLAW_WHICH.index(b["clawWhich"]) if b["clawWhich"] in CLAW_WHICH else 0), CLAW_STATES.index(b["clawState"]))
     if b["kind"] == "autoGrabPin":      # sideIdx = 0 on / 1 off
         return "PLAN ADD {} 0 0 0 0 1 0 {} 127 0 0 0.6 0".format(k, 0 if b["grab"] == "ON" else 1)
-    if b["kind"] == "odomReset":        # dirIdx = sensor mask (1 front, 2 left, 4 right), exit = max correction
-        mask = sum(bit for bit, n in ((1, "odomFront"), (2, "odomLeft"), (4, "odomRight"))
-                   if b.get(n, "YES") == "YES")
-        return "PLAN ADD {} 0 0 0 0 1 {} {} 127 0 {:.2f} 0.6 0".format(      # side slot: 0 = fix heading too
-            k, mask, 0 if b.get("odomHeading", "YES") == "YES" else 1, b.get("maxCorrection", 4.0))
+    if b["kind"] == "odomReset":        # dirIdx = sensor mask (1 back, 2 left), exit = max correction
+        mask = sum(bit for bit, n in ((1, "odomBack"), (2, "odomLeft")) if b.get(n, "YES") == "YES")
+        return "PLAN ADD {} 0 0 0 0 1 {} 1 127 0 {:.2f} 0.6 0".format(      # side slot 1: heading left alone
+            k, mask, b.get("maxCorrection", 4.0))
     if b["kind"] == "pinPickup":        # timeout slot = wait ms; sideIdx bits: 1 intake,
         bits = ((1 if b["getPinFromIntake"] else 0) | (0 if b["useSensor"] else 2)     # 2 no
                 | (4 if b["stopIfNoPin"] else 0)                            # sensor, 4 stop if none,
@@ -1795,9 +1796,10 @@ def parse_auto_line(line):
         return new_block("autoGrabPin", grab="ON" if args.strip() == "true" else "OFF")
     if fn == "odomReset":
         yn = lambda s: "YES" if s == "true" else "NO"
-        return new_block("odomReset", odomFront=yn(pos[0]), odomLeft=yn(pos[1]), odomRight=yn(pos[2]),
-                         maxCorrection=float(pos[3]) if len(pos) > 3 else 4.0,
-                         odomHeading=yn(pos[4]) if len(pos) > 4 else "NO")
+        if len(pos) >= 4:   # the old odomReset(back, left, right, max[, heading]): right and heading are gone
+            return new_block("odomReset", odomBack=yn(pos[0]), odomLeft=yn(pos[1]), maxCorrection=float(pos[3]))
+        return new_block("odomReset", odomBack=yn(pos[0]), odomLeft=yn(pos[1]),
+                         maxCorrection=float(pos[2]) if len(pos) > 2 else 4.0)
     if fn == "goToPin":     # goToPin(x, y, level, timeout, maxSpeed, forwards[, reach, decelRange, decelSpeed])
         vals = dict(x=float(pos[0]), y=float(pos[1]),
                     level=LIFT_LEVELS[min(int(pos[2]), len(LIFT_LEVELS) - 1)],
@@ -4281,8 +4283,6 @@ def flip_plan(blocks, start, mode="rotate"):
                 n["direction"] = swap[n["direction"]]
             if n.get("side") in swap:
                 n["side"] = swap[n["side"]]
-        if k == "odomReset" and reverses:     # a mirror swaps the robot's left and right
-            n["odomLeft"], n["odomRight"] = n.get("odomRight", "YES"), n.get("odomLeft", "YES")
         if k in EXPANDED:
             if "goalSide" in n:             # a corner mirrors one half of its name at a time
                 parts = n["goalSide"].split("_")
