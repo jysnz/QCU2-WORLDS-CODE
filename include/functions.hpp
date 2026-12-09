@@ -38,6 +38,13 @@ bool driveStraight(float inches, int timeoutMs, float maxSpeed = 80, bool (*canc
 // without hold, so the two can be compared. Blocking. False on a timeout or when cancelled.
 bool turnHold(float theta, int timeoutMs, float maxSpeed = 127, bool hold = true, bool (*cancelled)() = nullptr);
 
+// Holds the pose the robot has when it is called, for the end of an autonomous: standing still it brakes
+// (HOLD), and when another robot pushes it more than 1.5 in off the spot it drives straight back (forwards or
+// backwards, whichever way it faces it) and then turns to face the way it did. It keeps doing that for
+// timeoutMs (0 = until the autonomous period ends, or it is cancelled). maxSpeed caps the drive back. It stops
+// (false) if the odometry says it is more than 36 in off, which would be bad odometry, not a push.
+bool holdPosition(int timeoutMs = 0, float maxSpeed = 127, bool (*cancelled)() = nullptr);
+
 // A moveToPoint that does not stop until it is at (x, y) (within 1.5 in, or the earlyExitRange of a chained
 // one). Go to matchload and Shoot at goal drive with it. Each leg is a chassis.moveToPoint. When it makes no
 // progress for 0.4 s it has stalled: it backs off 4 in, faces the point and goes again; from the second stall it goes round, via a
@@ -60,6 +67,15 @@ bool moveToPointStrict(float x, float y, int timeoutMs, lemlib::MoveToPointParam
 // functions.cpp.
 bool driveUntilStall(float x, float y, float theta, bool forwards = true, float maxSpeed = 60, int timeoutMs = 2000,
                      float minSpeed = 30, int stallMs = 150, float stallRpm = 10, bool (*cancelled)() = nullptr);
+
+// Corrects x / y from the wall sensors (the planner's Odom reset block): the BACK and / or LEFT VL53L0X
+// (distance_diag.hpp) each measure the field wall they face, and that axis of the pose is set from it. The
+// heading stays the IMU's. Waits for the motion that is running, then reads each sensor while standing still.
+// A sensor is skipped when it does not face a wall square (more than ODOM_RESET_MAX_SKEW_DEG off), gets no
+// steady reading, or would move the pose more than maxCorrection inches (it is seeing something besides the
+// wall). Returns true when at least one axis was corrected. The run log says what each sensor did.
+// Each reading (with its offset) is taken as the tracking center's distance to the wall.
+bool odomReset(bool useBack, bool useLeft, float maxCorrection = 4.0f);
 
 void drivetrainReset();
 bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed = 127,

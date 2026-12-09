@@ -58,7 +58,7 @@ constexpr int DISTANCE_CLAW = 2;
 
 // Each sensor's offset in mm (LEFT, BACK, CLAW), added to every reading: negative = the sensor sits that
 // far inside the robot. Type them here, or let "Save offsets to code" in the laptop window write them.
-constexpr int DISTANCE_DEFAULT_OFFSETS_MM[3] = {-77, -197, -60};
+constexpr int DISTANCE_DEFAULT_OFFSETS_MM[3] = {-74, -204, -60};
 // The offset every sensor had before they got their own (old calibration files are read with it).
 constexpr int DISTANCE_DEFAULT_OFFSET_MM = -60;
 // Each sensor's name on its card (the laptop window shows the same). No ',', ';' or '|' in them.

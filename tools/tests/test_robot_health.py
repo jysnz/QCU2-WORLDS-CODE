@@ -49,9 +49,9 @@ class RobotHealthTests(unittest.TestCase):
         self.assertIn(("Left drive · port 4", "warning", "Powered, near zero RPM · 47°C"), rows)
         self.assertIn(("Right drive · port 8", "fault", "Over temperature · 58°C"), rows)
         self.assertIn(("Claw arm motor · port 19", "fault", "No motor response"), rows)   # no temperature
-        self.assertIn(("SENSOR 1 · VL53L0X", "ok", "Target detected"), rows)
-        self.assertIn(("SENSOR 2 · VL53L0X", "ok", "No target in range"), rows)
-        self.assertIn(("SENSOR 3 · VL53L0X", "fault", "Sensor missing"), rows)
+        self.assertIn(("LEFT · VL53L0X", "ok", "Target detected"), rows)
+        self.assertIn(("BACK · VL53L0X", "ok", "No target in range"), rows)
+        self.assertIn(("CLAW · VL53L0X", "fault", "Sensor missing"), rows)
 
     def test_a_warm_running_motor_warns_but_a_cool_one_does_not(self):
         rows = component_rows(parse_sample(frame(self.full.replace("40;47", "44;45"))), False, "UUU", True)

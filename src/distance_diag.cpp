@@ -11,7 +11,10 @@
 #include "motors.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
+#include "pros/misc.hpp"
 #include "pros/serial.hpp"
+#include "run_log.hpp"
+#include <atomic>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -43,6 +46,10 @@ struct Link {
     bool portError = false;
     float fps = 0;
     std::uint32_t windowStartMs = 0, windowFrames = 0;
+    // "# ..." notes from the ESP32 (a sensor stalled, a restart failed, why it booted), for the run log
+    static constexpr int NOTES = 4;
+    char notes[NOTES][80] = {};
+    int noteCount = 0;
 };
 
 pros::Mutex mtx;
@@ -73,6 +80,10 @@ void handleLine(Link &L, const char *line, std::uint32_t nowMs) {
     } else if (parseValues(line, 'R', v)) {
         for (int i = 0; i < SLOTS; i++) L.raw[i] = v[i];
         L.haveRaw = true;
+    } else if (line[0] == '#') {
+        if (L.noteCount < Link::NOTES) {
+            std::snprintf(L.notes[L.noteCount++], sizeof(L.notes[0]), "%s", line[1] == ' ' ? line + 2 : line + 1);
+        }
     } else {
         L.badLines++;
     }
@@ -166,18 +177,112 @@ bool saveOffsets() {
 // up again, every RESETUP_MS until bytes flow. (Doing it on a working port costs nothing: it is never silent.)
 const std::uint32_t RESETUP_MS = 1000;
 
+// ─── Lost-reading watchdog: resets the ESP32 ─────────────────────────────────
+// While the robot is enabled (autonomous or driver control), a sensor that HAS been reading and then gets lost
+// -- the ESP32 reports it dead (-2), or the frames stop coming -- for LOST_MS makes the brain send "RESET" to the
+// ESP32 over RS-485, and the ESP32 restarts (VL53L0X_Code.ino, checkBrainCommands). "No target" (-1) is a
+// reading, not a loss: the claw sees nothing most of the time.
+// Only a sensor seen working since the last reset counts, so a sensor that is unplugged, or does not come back
+// after a reset, does not restart the ESP32 over and over (which would also blank the sensors that do work).
+// Not while the DISTANCE page is open: that is where you look at a broken sensor.
+// Lost this long -> reset. Longer than the ESP32 needs to restart one stalled sensor by itself (~0.5 s): a reboot
+// blanks every sensor for about 1 s, so it is only worth it once the ESP32's own restart has failed.
+const std::uint32_t LOST_MS = 1500;
+const std::uint32_t RESET_COOLDOWN_MS = 4000; // the ESP32 needs about this long to boot and start its sensors
+const int RESET_SENDS = 3;                 // a line sent while the ESP32 is transmitting is lost: send it a few times
+std::atomic<bool> diagPageOpen{false};
+
+struct Watchdog {
+    bool seenWorking[SLOTS] = {};  // gave a reading (or "no target") since the last reset
+    bool linkSeen = false;         // frames arrived since the last reset
+    std::uint32_t lostSince = 0;   // 0 = nothing lost
+    std::uint32_t lastResetMs = 0;
+    std::uint32_t lastFrames = 0;
+};
+
+// For the run log: each sensor going from working (a reading or no target) to lost and back. 'W' working,
+// 'F' the ESP32 says it is not running, 'S' no frames, 0 not known yet.
+char logged[SLOTS] = {};
+std::uint32_t lostAt[SLOTS] = {};
+
+void logHealth(const Link &L, std::uint32_t nowMs) {
+    const bool fresh = L.frames != 0 && nowMs - L.lastFrameMs <= 300;
+    for (int i = 0; i < N; i++) {
+        const char now = !fresh ? 'S' : L.filtered[i] == VALUE_SENSOR_ERROR ? 'F' : 'W';
+        if (!logged[i]) { // only a sensor that has worked can be lost
+            if (now == 'W') logged[i] = now;
+            continue;
+        }
+        if (now == logged[i]) continue;
+        if (now == 'W')
+            runlog::event("distance %s back after %d ms", DISTANCE_SENSOR_NAMES[i], int(nowMs - lostAt[i]));
+        else {
+            if (logged[i] == 'W') lostAt[i] = nowMs;
+            runlog::event("distance %s LOST: %s", DISTANCE_SENSOR_NAMES[i],
+                          now == 'S' ? "no frames from the ESP32 (cable / ESP32 power)" : "the ESP32 says it stopped");
+        }
+        logged[i] = now;
+    }
+}
+
+void sendEspReset() {
+    static const char kCmd[] = "\nRESET\n"; // the leading newline ends any noise the ESP32 picked up first
+    for (int i = 0; i < RESET_SENDS; i++) {
+        pros::c::serial_write(DISTANCE_PORT, (std::uint8_t *)kCmd, sizeof(kCmd) - 1);
+        pros::delay(30);
+    }
+}
+
+// Called by the reader task after each read. `L` is a copy of the link.
+void watchEsp(Watchdog &w, const Link &L, std::uint32_t nowMs) {
+    const bool fresh = L.frames != 0 && nowMs - L.lastFrameMs <= LOST_MS;
+    if (L.frames != w.lastFrames) { // a new frame: note which sensors work
+        w.lastFrames = L.frames;
+        w.linkSeen = true;
+        for (int i = 0; i < N; i++)
+            if (L.filtered[i] != VALUE_SENSOR_ERROR) w.seenWorking[i] = true;
+    }
+    if (w.lastResetMs && nowMs - w.lastResetMs < RESET_COOLDOWN_MS) return; // still booting
+    const bool enabled = !pros::competition::is_disabled();
+    int lostSensor = -1; // -1 = none, SLOTS = the whole link
+    if (enabled && !diagPageOpen) {
+        if (w.linkSeen && !fresh) lostSensor = SLOTS;
+        else
+            for (int i = 0; i < N && lostSensor < 0; i++)
+                if (w.seenWorking[i] && L.filtered[i] == VALUE_SENSOR_ERROR) lostSensor = i;
+    }
+    if (lostSensor < 0) {
+        w.lostSince = 0;
+        return;
+    }
+    if (!w.lostSince) w.lostSince = nowMs;
+    if (nowMs - w.lostSince < LOST_MS) return;
+    runlog::event("distance: %s lost for %d ms, resetting the ESP32",
+                  lostSensor == SLOTS ? "the ESP32 link" : DISTANCE_SENSOR_NAMES[lostSensor], int(nowMs - w.lostSince));
+    sendEspReset();
+    w = Watchdog{};
+    w.lastResetMs = pros::millis();
+    w.lastFrames = L.frames;
+}
+
 void readerTask(void *) {
     pros::Serial serial(DISTANCE_PORT, DISTANCE_BAUD);
     char buf[96];
     size_t n = 0;
     std::uint32_t lastBytes = 0, quietSince = pros::millis();
+    Watchdog watchdog;
     while (true) {
         const std::uint32_t now = pros::millis();
         mtx.take();
         pump(serial, link, buf, sizeof(buf), n, now);
         const bool flowing = link.bytes != lastBytes && !link.portError;
         lastBytes = link.bytes;
+        const Link seen = link;
+        link.noteCount = 0;
         mtx.give();
+        for (int i = 0; i < seen.noteCount; i++) runlog::event("ESP32: %s", seen.notes[i]);
+        logHealth(seen, now);
+        watchEsp(watchdog, seen, now);
         if (flowing) {
             quietSince = now;
         } else if (now - quietSince >= RESETUP_MS) {
@@ -588,6 +693,10 @@ void setDistanceOffsetMm(int sensor, int offset) { storeOffset(sensor, offset); 
 // ─── The page ────────────────────────────────────────────────────────────────
 void distanceDiagControl() {
     distanceStartReader();
+    struct PageOpen { // the ESP32 is not reset behind your back while you look at the sensors
+        PageOpen() { diagPageOpen = true; }
+        ~PageOpen() { diagPageOpen = false; }
+    } pageOpen;
     pros::delay(100); // let the dashboard task notice the screen is taken
 
     int sel = 0, ref = 100;

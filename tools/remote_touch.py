@@ -38,12 +38,14 @@ import argparse
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+from tkinter import messagebox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -64,14 +66,23 @@ WARM_C, HOT_C = 45, 55   # dashboard::WARM_C / HOT_C
 GRID_X0, GRID_X1, GRID_Y0, ROW_H, GAP, COLS = 15, 465, 58, 37, 3, 3
 BACK = (396, 14, 468, 40)
 # The DISTANCE page (src/distance_diag.cpp): same rectangles as on the brain, so a click is the same tap.
-D_CLAW = (345, 57, 466, 81)
-D_MINUS, D_PLUS = (12, 181, 44, 209), (128, 181, 160, 209)
-D_SET, D_DEFAULT, D_RESET = (170, 181, 252, 209), (260, 181, 330, 209), (338, 181, 466, 209)
+D_COUNTERS, D_CLAW = (196, 57, 339, 81), (345, 57, 466, 81)
+D_MINUS, D_PLUS = (12, 181, 40, 209), (116, 181, 144, 209)
+D_SET, D_OFFSET, D_DEFAULT = (150, 181, 212, 209), (220, 181, 380, 209), (388, 181, 466, 209)
+# its number pad for typing an offset (keys 0..11: 1 2 3 4 5 +/- / 6 7 8 9 0 DEL)
+D_PAD, D_PAD_VALUE = (5, 55, 475, 214), (190, 61, 466, 89)
+D_PAD_CANCEL, D_PAD_OK = (14, 172, 236, 208), (244, 172, 466, 208)
+D_PAD_LABELS = ("1", "2", "3", "4", "5", "+/-", "6", "7", "8", "9", "0", "DEL")
+D_PAD_HINT = "Added to every reading: 40 mm inside the robot = -40, 10 mm sticking out = +10."
+DISTANCE_HPP = os.path.join(HERE, "..", "include", "distance_diag.hpp")
 # The IMU CALIBRATION page (src/imu_calibration.cpp): same rectangles as on the brain.
 I_WIDE, I_HALF = (15, 168, 465, 206), ((15, 168, 235, 206), (245, 168, 465, 206))
 I_THIRD = ((15, 168, 155, 206), (165, 168, 305, 206), (315, 168, 465, 206))
 PLAN_STATES = ["IDLE", "RUNNING", "DONE", "CANCELLED"]   # the brain's order (src/laptop_plan.cpp)
 D_STATES = ["NO DATA", "BAD DATA", "STALE", "SENSOR NOT FOUND", "OUT OF RANGE", "OK"]  # the brain's State order
+D_MAX_MM = 2000   # MAX_RANGE_MM in src/distance_diag.cpp: full range bar, and the highest REF
+D_NAMES = ("LEFT", "BACK", "CLAW")   # DISTANCE_SENSOR_NAMES (for the demo; the brain sends its own)
+D_DEFAULT_OFFSETS = (-74, -204, -60)             # DISTANCE_DEFAULT_OFFSETS_MM (for the demo)
 START = (150, 160, 330, 205)
 TOOL_NAMES = {"PID": "PID TUNING", "PLANNER": "PATH PLANNER", "LIFT": "LIFT TUNER", "INTAKE": "INTAKE TUNER",
               "DISTANCE": "DISTANCE SENSOR", "ODOM": "ODOM SETUP", "CODE": "CODE PLANNER",
@@ -100,6 +111,88 @@ def item_rect(i):
 
 
 # -- parsing the robot's RUI lines ----------------------------------------------------------------
+D_KEYS = ("state", "card", "fps", "frames", "bad", "shown", "raw", "offset", "default", "ref", "claw", "can_set",
+          "is_note")
+D_CARD_KEYS = ("card", "shown", "raw", "offset", "default")
+
+
+def parse_distance(raw):
+    """The DISTANCE line (src/distance_diag.cpp): 13 numbers, then <selected sensor>|<cards>|<pad>|, then the
+    footer (free text). d["pad"] is what has been typed on the number pad, None while it is closed. Older brains
+    send no pad (and before the three-sensor page, no sensor and no cards either: that becomes one card)."""
+    f = raw.split("|", 16)
+    if len(f) >= 16:
+        pad, footer = (f[15], f[16]) if len(f) == 17 else ("", f[15])
+        d = {k: int(v) for k, v in zip(D_KEYS, f[:13])}
+        d["sel"], d["footer"] = int(f[13]), footer
+        d["pad"] = pad[1:] if pad.startswith("K") else None
+        d["cards"] = []
+        for chunk in filter(None, f[14].split(";")):
+            name, *nums = chunk.split(",")
+            if len(nums) != len(D_CARD_KEYS):
+                raise ValueError(chunk)
+            d["cards"].append(dict(name=name, **{k: int(v) for k, v in zip(D_CARD_KEYS, nums)}))
+        if not 0 <= d["sel"] < len(d["cards"]):
+            raise ValueError(f[13])
+        return d
+    f = raw.split("|", 13)
+    if len(f) < 14:
+        raise ValueError(raw)
+    d = {k: int(v) for k, v in zip(D_KEYS, f[:13])}
+    d["sel"], d["footer"], d["pad"] = 0, f[13], None
+    d["cards"] = [dict(name="VL53L0X", **{k: d[k] for k in D_CARD_KEYS})]
+    return d
+
+
+def pad_key_rect(k):
+    """A number pad key's rectangle: padKey() in src/distance_diag.cpp."""
+    x0, y0 = 14 + (k % 6) * 76, 96 + (k // 6) * 38
+    return (x0, y0, x0 + 70, y0 + 32)
+
+
+def pad_press(typed, k):
+    """padPress() in src/distance_diag.cpp: what the number pad's key k makes of the typed text."""
+    neg = typed.startswith("-")
+    if k == 5:
+        return typed[1:] if neg else "-" + typed
+    if k == 11:
+        return typed[:-1]
+    d = D_PAD_LABELS[k]
+    digits = typed[1:] if neg else typed
+    if digits == "0":
+        return typed[:-1] + d
+    return typed + d if len(digits) < 4 else typed
+
+
+OFFSETS_RE = re.compile(r"(constexpr\s+int\s+DISTANCE_DEFAULT_OFFSETS_MM\s*\[\s*3\s*\]\s*=\s*\{)([^}]*)(\})")
+
+
+def write_distance_offsets(offsets, path=DISTANCE_HPP):
+    """Writes the offsets (mm, in the order LEFT, BACK, CLAW) into DISTANCE_DEFAULT_OFFSETS_MM in include/distance_diag.hpp; sensors
+    not given keep what the file has. Returns (old, new) as lists of the array's text. Raises OSError / ValueError."""
+    with open(path, encoding="utf-8", newline="") as f:
+        src = f.read()
+    m = OFFSETS_RE.search(src)
+    if not m:
+        raise ValueError(f"couldn't find DISTANCE_DEFAULT_OFFSETS_MM in {os.path.normpath(path)}")
+    old = [p.strip() for p in m.group(2).split(",")]
+    if len(old) != 3:
+        raise ValueError(f"DISTANCE_DEFAULT_OFFSETS_MM does not have 3 values: {m.group(2)}")
+    new = list(old)
+    for i, v in enumerate(offsets[:3]):
+        new[i] = str(int(v))
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(src[:m.start(2)] + ", ".join(new) + src[m.end(2):])
+    return old, new
+
+
+def distance_card_rect(i, n):
+    """A sensor card's rectangle: cardRect() in src/distance_diag.cpp."""
+    w = (465 - 15 - (n - 1) * 8) // n
+    x0 = 15 + i * (w + 8)
+    return (x0, 88, x0 + w, 170)
+
+
 def parse_rui(line):
     """'RUI|TEMPS|...' -> (screen, data) with the data already split into Python structures."""
     parts = line.rstrip("\r\n").split("|", 2)
@@ -166,14 +259,7 @@ def parse_rui(line):
             result = (r[0], float(r[1]), int(r[2]), float(r[3]), int(r[4])) if len(r) == 5 else None
             return screen, {"screen": "PID_TUNER", "pid": pid, "result": result}
         if screen == "DISTANCE":
-            f = raw.split("|", 13)  # 13 numbers, then the footer text (which is free text)
-            if len(f) < 14:
-                return None
-            keys = ("state", "card", "fps", "frames", "bad", "shown", "raw", "offset", "default", "ref", "claw",
-                    "can_set", "is_note")
-            d = {k: int(v) for k, v in zip(keys, f[:13])}
-            d["footer"] = f[13]
-            return screen, d
+            return screen, parse_distance(raw)
         if screen == "IMU":   # phase|heading|raw|scale|turns|at rest|new scale|footer text
             f = raw.split("|", 7)
             if len(f) < 8:
@@ -362,44 +448,93 @@ class Mirror(tk.Canvas):
 
     def draw_distance(self, d):
         """The brain's DISTANCE page, drawn from the 'RUI|DISTANCE|...' line. Every button is where it is on the brain."""
-        st, cs = d["state"], d["card"]
+        st = d["state"]
         state_col = GREEN if st == 5 else (ORANGE if st in (2, 4) else RED)
         self.header("DISTANCE", "VL53L0X on smart port 2", True)
-        # status pill, link numbers, claw
+        if d["pad"] is not None:
+            self.distance_pad(d)
+            self.footer(d["footer"], GREEN if d["is_note"] == 1 else 0xCCCCCC)
+            return
+        # status pill, link numbers (a click resets them), claw
         self.rrect(15, 57, 190, 81, 8, state_col)
         self.text(102, 61, D_STATES[st] if 0 <= st < len(D_STATES) else "?", 0x000000, 14, "n")
-        self.text(200, 62, f"{d['fps']}/s  {d['frames']} frames  {d['bad']} bad", GRAY, 12, max_w=140)
+        self.rrect(*D_COUNTERS, 8, BG, AXIS)
+        self.text((D_COUNTERS[0] + D_COUNTERS[2]) // 2, 62, f"{d['fps']}/s  {d['frames']} frames  {d['bad']} bad", GRAY, 12, "n",
+                  max_w=D_COUNTERS[2] - D_COUNTERS[0] - 8)
         claw = d["claw"] == 1
         self.rrect(*D_CLAW, 8, GREEN if claw else AXIS)
         self.text((D_CLAW[0] + D_CLAW[2]) // 2, 61, "CLAW ON" if claw else "CLAW OFF", 0x000000 if claw else WHITE, 14, "n")
-        # the sensor card
-        valid = cs == 5
-        self.rrect(15, 88, 465, 170, 8, CARD, CYAN)
-        self.text(27, 96, "VL53L0X", CYAN, 12)
-        tag = "OK" if valid else {4: "OUT OF RANGE", 3: "NO SENSOR"}.get(cs, "NO DATA")
-        self.text(453, 96, tag, GREEN if valid else (RED if cs == 3 else (ORANGE if cs == 4 else GRAY)), 12, "ne")
-        big = f"{d['shown']}" if valid else "--"
-        self.text(27, 110, big, WHITE if valid else GRAY, 34, max_w=120)
-        self.text(27 + 18 * len(big) + 14, 126, "mm", GRAY, 12)
-        self.text(215, 114, f"raw {d['raw']}" if d["raw"] >= 0 else "raw --", GRAY, 12)
-        self.text(325, 114, f"offset {d['offset']:+d} mm", GRAY if d["default"] else ORANGE, 12)
-        self.rect(27, 154, 453, 160, AXIS)
-        if valid:
-            w = max(2, int(426 * min(d["shown"], 1200) / 1200))
-            self.rect(27, 154, 27 + w, 160, GREEN)
-        # calibration panel
+        # one card per sensor (tap one to calibrate it), like the brain
+        cards = d["cards"]
+        for i, c in enumerate(cards):
+            self.distance_card(distance_card_rect(i, len(cards)), c, i == d["sel"], len(cards) == 1)
+        # calibration panel: REF - / +, SET REF, the offset field (a click opens the number pad), DEFAULT
         self.rrect(5, 176, 475, 214, 8, CARD, AXIS)
         for r, label in ((D_MINUS, "-"), (D_PLUS, "+")):
             self.rrect(*r, 6, AXIS)
             self.text((r[0] + r[2]) // 2, r[1] + 7, label, WHITE, 14, "n")
-        self.text(86, 189, f"REF {d['ref']} mm", WHITE, 12, "n")
+        self.text((D_MINUS[2] + D_PLUS[0]) // 2, 189, f"REF {d['ref']} mm", WHITE, 12, "n", max_w=D_PLUS[0] - D_MINUS[2] - 2)
         self.rrect(*D_SET, 6, GREEN if d["can_set"] else AXIS)
         self.text((D_SET[0] + D_SET[2]) // 2, D_SET[1] + 8, "SET REF", 0x000000 if d["can_set"] else GRAY, 12, "n")
+        self.rrect(*D_OFFSET, 6, BG, CYAN)
+        self.text(D_OFFSET[0] + 10, D_OFFSET[1] + 7, "OFFSET", GRAY, 12)
+        self.text(D_OFFSET[2] - 10, D_OFFSET[1] + 7, f"{d['offset']:+d} mm", WHITE if d["default"] else ORANGE, 12, "ne")
         self.rrect(*D_DEFAULT, 6, AXIS)
         self.text((D_DEFAULT[0] + D_DEFAULT[2]) // 2, D_DEFAULT[1] + 8, "DEFAULT", GRAY if d["default"] else ORANGE, 12, "n")
-        self.rrect(*D_RESET, 6, AXIS)
-        self.text((D_RESET[0] + D_RESET[2]) // 2, D_RESET[1] + 8, "RESET COUNTERS", 0xDDDDDD, 12, "n")
-        self.footer(d["footer"], GREEN if d["is_note"] else (GRAY if st == 5 else state_col))
+        footer_col = {1: GREEN, 2: ORANGE}.get(d["is_note"], GRAY if st == 5 else state_col)
+        self.footer(d["footer"], footer_col)
+
+    def distance_pad(self, d):
+        """The number pad for typing the selected sensor's offset: drawPad() in src/distance_diag.cpp. Until a key is
+        pressed the field shows the sensor's offset now, in gray (a placeholder)."""
+        typed, c = d["pad"], d["cards"][d["sel"]]
+        self.rrect(*D_PAD, 8, CARD, CYAN)
+        self.text(16, 64, f"{c['name']} OFFSET", CYAN, 16, max_w=D_PAD_VALUE[0] - 24)
+        self.rrect(*D_PAD_VALUE, 6, BG, CYAN if typed else AXIS)
+        value = f"{typed} mm" if typed else f"{c['offset']:+d} mm"
+        self.text(D_PAD_VALUE[2] - 12, D_PAD_VALUE[1] + 4, value, WHITE if typed else GRAY, 16, "ne")
+        for k, label in enumerate(D_PAD_LABELS):
+            r = pad_key_rect(k)
+            self.rrect(*r, 6, AXIS)
+            self.text((r[0] + r[2]) // 2, r[1] + 6, label, CYAN if k in (5, 11) else WHITE, 16, "n")
+        self.rrect(*D_PAD_CANCEL, 6, AXIS)
+        self.text((D_PAD_CANCEL[0] + D_PAD_CANCEL[2]) // 2, D_PAD_CANCEL[1] + 11, "CANCEL", WHITE, 12, "n")
+        self.rrect(*D_PAD_OK, 6, GREEN)
+        self.text((D_PAD_OK[0] + D_PAD_OK[2]) // 2, D_PAD_OK[1] + 11, "OK (save)" if typed else "OK (keep)", 0x000000, 12, "n")
+
+    def distance_card(self, r, c, selected, wide):
+        """One sensor's card: drawCard() in src/distance_diag.cpp (one wide card, or up to three narrow ones)."""
+        x0, y0, x1, y1 = r
+        cs = c["card"]
+        valid = cs == 5
+        self.rrect(x0, y0, x1, y1, 8, CARD, CYAN if selected else AXIS)
+        self.text(x0 + 12, y0 + 8, c["name"], CYAN if selected else WHITE, 12, max_w=x1 - x0 - 24)
+        tag = "OK" if valid else {4: "OUT OF RANGE", 3: "NO SENSOR"}.get(cs, "NO DATA")
+        accent = GREEN if valid else (RED if cs == 3 else (ORANGE if cs == 4 else GRAY))
+        if wide:
+            self.text(x1 - 12, y0 + 8, tag, accent, 12, "ne")
+        else:
+            self.text(x0 + 12, y0 + 46, tag, accent, 12, max_w=x1 - x0 - 24)
+        big = f"{c['shown']}" if valid else "--"
+        size = 34 if wide else 24
+        self.text(x0 + 12, y0 + (22 if wide else 20), big, WHITE if valid else GRAY, size, max_w=120 if wide else 90)
+        big_w = min(self._font(max(1, int(size * self.k))).measure(big) / self.k, 120 if wide else 90)
+        self.text(x0 + 12 + big_w + 6, y0 + (38 if wide else 30), "mm", GRAY, 12)
+        raw = f"raw {c['raw']}" if c["raw"] >= 0 else "raw --"
+        offset_col = GRAY if c["default"] else ORANGE
+        if wide:
+            self.text(x0 + 200, y0 + 26, raw, GRAY, 12)
+            self.text(x0 + 310, y0 + 26, f"offset {c['offset']:+d} mm", offset_col, 12)
+        else:
+            self.text(x0 + 12, y0 + 59, raw, GRAY, 12, max_w=70)
+            self.text(x1 - 12, y0 + 59, f"{c['offset']:+d} mm", offset_col, 12, "ne")
+        # range bar, scaled to MAX_RANGE_MM
+        bx0, bx1 = x0 + 12, x1 - 12
+        by, bh = (y1 - 16, 6) if wide else (y1 - 7, 4)
+        self.rect(bx0, by, bx1, by + bh, AXIS)
+        if valid:
+            w = max(2, int((bx1 - bx0) * min(c["shown"], D_MAX_MM) / D_MAX_MM))
+            self.rect(bx0, by, bx0 + w, by + bh, GREEN)
 
     def draw_imu(self, d):
         """The brain's IMU CALIBRATION page, drawn from the 'RUI|IMU|...' line. Every button is where it is on the brain,
@@ -530,7 +665,8 @@ class FakeRobot:
         self.screen, self.tool = "HOME", ""
         self.plan, self.plan_status, self.plan_block = [], 0, -1
         self.pose, self.trail, self.run = [0.0, 0.0, 0.0], [], None
-        self.dist = dict(ref=100, offset=-60, claw=0, frames=412, bad=0, raw=73, note="", note_until=0.0)
+        self.dist = dict(ref=100, offsets=list(D_DEFAULT_OFFSETS), sel=0, claw=0, frames=412, bad=0, raws=[412, 655, 73],
+                         note="", note_until=0.0, pad=None)
         self.imu = dict(phase=0, scale=355.43, raw=0.0, turns=0.0, new_scale=0.0, t0=0.0)
         self.sent = []
         self.t_state = 0.0
@@ -630,37 +766,63 @@ class FakeRobot:
 
         def note(text):
             d["note"], d["note_until"] = text, now + 3
+        sel = d["sel"]
         if in_rect(BACK, x, y):
-            self.screen = "HOME"
+            self.screen, d["pad"] = "HOME", None
+            return
+        if d["pad"] is not None:   # the number pad covers the page: only its keys count
+            for k in range(len(D_PAD_LABELS)):
+                if in_rect(pad_key_rect(k), x, y):
+                    d["pad"] = pad_press(d["pad"], k)
+            if in_rect(D_PAD_CANCEL, x, y):
+                d["pad"] = None
+            elif in_rect(D_PAD_OK, x, y):
+                if any(ch.isdigit() for ch in d["pad"]):
+                    d["offsets"][sel] = max(-1000, min(1000, int(d["pad"])))
+                    note(f"{D_NAMES[sel]} offset set to {d['offsets'][sel]:+d} mm (saved)")
+                else:
+                    note(f"{D_NAMES[sel]} offset unchanged ({d['offsets'][sel]:+d} mm)")
+                d["pad"] = None
+            return
+        for i in range(len(D_NAMES)):
+            if in_rect(distance_card_rect(i, len(D_NAMES)), x, y):
+                d["sel"] = i
+        if in_rect(D_OFFSET, x, y):
+            d["pad"] = ""
         elif in_rect(D_CLAW, x, y):
             d["claw"] ^= 1
             note("Claw ON (by hand)" if d["claw"] else "Claw OFF (by hand)")
         elif in_rect(D_MINUS, x, y):
             d["ref"] = max(20, d["ref"] - 10)
         elif in_rect(D_PLUS, x, y):
-            d["ref"] = min(1200, d["ref"] + 10)
+            d["ref"] = min(D_MAX_MM, d["ref"] + 10)
         elif in_rect(D_SET, x, y):
-            d["offset"] = d["ref"] - d["raw"]
-            note(f"Offset set to {d['offset']:+d} mm (saved)")
+            d["offsets"][sel] = d["ref"] - d["raws"][sel]
+            note(f"{D_NAMES[sel]} offset set to {d['offsets'][sel]:+d} mm (saved)")
         elif in_rect(D_DEFAULT, x, y):
-            d["offset"] = -60
-            note("Offset back to the default -60 mm (saved)")
-        elif in_rect(D_RESET, x, y):
+            d["offsets"][sel] = D_DEFAULT_OFFSETS[sel]
+            note(f"{D_NAMES[sel]} offset back to the default {D_DEFAULT_OFFSETS[sel]:+d} mm (saved)")
+        elif in_rect(D_COUNTERS, x, y):
             d["frames"] = d["bad"] = 0
             note("Counters reset")
 
     def _distance_line(self):
         d, now = self.dist, time.time()
-        raw = max(0, int(d["raw"] + 6 * math.sin(now * 2)))      # a target that wobbles a little
-        shown = max(0, raw + d["offset"])
+        raws = [max(0, int(r + 6 * math.sin(now * 2 + i))) for i, r in enumerate(d["raws"])]  # targets that wobble a little
+        shown = [max(0, r + o) for r, o in zip(raws, d["offsets"])]
+        default = [1 if o == o0 else 0 for o, o0 in zip(d["offsets"], D_DEFAULT_OFFSETS)]
         d["frames"] += 3
         if now > d["note_until"]:
             d["note"] = ""
-        if d["note"] == "" and shown <= 60 and not d["claw"]:    # the auto-claw, like the brain's page
+        if d["note"] == "" and shown[2] <= 60 and not d["claw"]:    # the auto-claw (CLAW sensor), like the brain's page
             d["claw"], d["note"], d["note_until"] = 1, "In the claw (0-10 mm): claw ON", now + 3
-        footer = d["note"] or "Working. Offset -60 by default: a reading of 60 mm shows as 0. SET REF re-calibrates."
-        return (f"RUI|DISTANCE|5|5|20|{d['frames']}|{d['bad']}|{shown}|{raw}|{d['offset']}|{1 if d['offset'] == -60 else 0}|"
-                f"{d['ref']}|{d['claw']}|1|{1 if d['note'] else 0}|{footer}")
+        pad = "" if d["pad"] is None else "K" + d["pad"]
+        footer = d["note"] or (D_PAD_HINT if d["pad"] is not None else
+                               "Working. Sensor not at the robot's edge? Tap OFFSET and type how far.")
+        cards = ";".join(f"{n},5,{s},{r},{o},{df}" for n, s, r, o, df in zip(D_NAMES, shown, raws, d["offsets"], default))
+        s = d["sel"]
+        return (f"RUI|DISTANCE|5|5|20|{d['frames']}|{d['bad']}|{shown[s]}|{raws[s]}|{d['offsets'][s]}|{default[s]}|"
+                f"{d['ref']}|{d['claw']}|1|{1 if d['note'] else 0}|{s}|{cards}|{pad}|{footer}")
 
     def _planner_line(self, line):
         """What the real brain does with the planner's commands (src/laptop_plan.cpp), roughly, at demo speed."""
@@ -889,6 +1051,12 @@ class App(lt.tk.Tk):
                                tip="Hands the USB port to tools/lift_tuner.py. Close that window to come back here.")
         self.btnLeave = lt.Btn(self.actions, "Leave tool", lambda: self.send("LEAVE"), icon="stop", variant="quiet",
                                tip="Back to the driver menu (same as holding the brain screen's top-right corner).")
+        self.btnSaveOffsets = lt.Btn(self.actions, "Save offsets to code", self.save_distance_offsets, icon="save",
+                                     tip="Writes every sensor's offset, as the brain has it now, into "
+                                         "DISTANCE_DEFAULT_OFFSETS_MM in include/distance_diag.hpp. Build and upload "
+                                         "afterwards: the code's offsets then replace the SD card's.")
+        self.note_until = 0.0   # a note in the bottom bar stays this long before the screen's own hint comes back
+        self.bind("<Key>", self._key)
 
         bar2 = tk.Frame(self, bg=C.panel)
         bar2.grid(row=2, column=0, sticky="ew")
@@ -1031,6 +1199,55 @@ class App(lt.tk.Tk):
             self.motor_window.lift()
             return
         self.send(f"TOUCH {x} {y}")
+
+    # -- the DISTANCE page's offsets --
+    def _key(self, e):
+        """While the DISTANCE page's number pad is open, the keyboard types on it: digits, - or +, Backspace,
+        Enter = OK, Escape = CANCEL. Each key becomes a tap on that key of the pad."""
+        if self.screen != "DISTANCE" or not isinstance(self.data, dict) or self.data.get("pad") is None:
+            return None
+        if e.char and e.char in "0123456789":
+            rect = pad_key_rect(D_PAD_LABELS.index(e.char))
+        elif e.char in ("-", "+"):
+            rect = pad_key_rect(5)
+        elif e.keysym == "BackSpace":
+            rect = pad_key_rect(11)
+        elif e.keysym in ("Return", "KP_Enter"):
+            rect = D_PAD_OK
+        elif e.keysym == "Escape":
+            rect = D_PAD_CANCEL
+        else:
+            return None
+        self.tap((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
+        return "break"
+
+    def show_note(self, text, color, seconds=8.0):
+        self.lblNote.configure(text=text, fg=color)
+        self.note_until = time.monotonic() + seconds
+
+    def save_distance_offsets(self):
+        """Writes the brain's offsets (as the DISTANCE page shows them now) into include/distance_diag.hpp."""
+        if self.screen != "DISTANCE" or not isinstance(self.data, dict):
+            return
+        cards = self.data["cards"]
+        listing = "\n".join(f"    {c['name']}: {c['offset']:+d} mm" for c in cards)
+        path = os.path.normpath(DISTANCE_HPP)
+        if self.demo:
+            self.show_note("Demo robot: nothing written. With the robot it would write:  "
+                           + ", ".join(f"{c['name']} {c['offset']:+d}" for c in cards), C.warning)
+            return
+        if not messagebox.askyesno("Save offsets to code",
+                                   f"Write these offsets into DISTANCE_DEFAULT_OFFSETS_MM in\n{path}?\n\n{listing}\n\n"
+                                   "Build and upload the program afterwards: the code's offsets then replace "
+                                   "what the brain's SD card holds.", parent=self):
+            return
+        try:
+            old, new = write_distance_offsets([c["offset"] for c in cards])
+        except (OSError, ValueError) as e:
+            messagebox.showerror("Save offsets to code", str(e), parent=self)
+            return
+        self.show_note(f"Saved: DISTANCE_DEFAULT_OFFSETS_MM = {{{', '.join(new)}}} (was {{{', '.join(old)}}}) in "
+                       "include/distance_diag.hpp. Build and upload to use it.", C.success, 15.0)
 
     def open_tuner(self):
         if self.link:
@@ -1274,12 +1491,21 @@ class App(lt.tk.Tk):
         self.lblScreen.configure(text=labels.get(self.screen, ""))
         self.btnLeave.pack_forget()
         self.btnTuner.pack_forget()
+        self.btnSaveOffsets.pack_forget()
         if self.screen in ("TOOL", "DISTANCE", "PLANNER", "PID_TUNER", "ODOM", "MOTORS", "IMU"):
             self.btnLeave.pack(side="right")
             if self.data in ("LIFT", "INTAKE"):
                 self.btnTuner.pack(side="right", padx=(0, lt.S(8)))
-        note = ("Calibration saves to src/main.cpp. Controller B also stops a trial."
-                if self.screen == "ODOM" else "Click the picture like the brain's touchscreen.")
+            if self.screen == "DISTANCE":
+                self.btnSaveOffsets.pack(side="right", padx=(0, lt.S(8)))
+        if time.monotonic() < self.note_until:
+            return   # a note (e.g. "Saved ...") is still showing
+        if self.screen == "ODOM":
+            note = "Calibration saves to src/main.cpp. Controller B also stops a trial."
+        elif self.screen == "DISTANCE":
+            note = "Click the picture like the brain's touchscreen. With the number pad open, you can also type."
+        else:
+            note = "Click the picture like the brain's touchscreen."
         self.lblNote.configure(text=note, fg=C.muted)
 
 

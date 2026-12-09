@@ -785,6 +785,9 @@ void liftRunCombo(int idx, bool async) {
     liftPlayCombo(combo.steps, combo.stepCount, false);
 }
 
+// This level's LIFT position is not an angle: the lift drives up until it stalls (its DROP position is still an angle).
+static const char *const STALL_UP_LEVEL = "Level4";
+
 static void runLevelBlocking(int idx, bool toDrop, int timeoutMs, bool releaseOnArrival = true) {
     mtx.take();
     if (idx < 0 || idx >= cfg.levelCount || (toDrop && cfg.levels[idx].dropAngle < 0)) { mtx.give(); return; }
@@ -797,6 +800,36 @@ static void runLevelBlocking(int idx, bool toDrop, int timeoutMs, bool releaseOn
     if (comboIdx >= 0 && comboIdx < cfg.comboCount) cb = cfg.combos[comboIdx];
     curLevel = idx;
     targetActive = false; // this call waits for the lift itself; liftTuningStep() has nothing to do
+    if (!toDrop && std::strcmp(cfg.levels[idx].name, STALL_UP_LEVEL) == 0) {
+        // Level4 (the top): no angle to aim for -- the lift drives up until it stalls on its end stop, then
+        // holds where it stopped. (Aiming for its angle it often never got there.)
+        lift.move_velocity(200);
+        mtx.give();
+        const uint32_t start = pros::millis();
+        const double from = liftPositionDeg();
+        uint32_t stillSince = 0;
+        bool stalled = false;
+        for (;;) {
+            const uint32_t now = pros::millis();
+            if (now - start >= static_cast<uint32_t>(std::max(0, timeoutMs))) break;
+            double fastest = 0; // every lift motor has to have stopped; unplugged ones read a huge number
+            for (double v : lift.get_actual_velocity_all())
+                if (std::isfinite(v) && std::fabs(v) < 1000.0) fastest = std::max(fastest, std::fabs(v));
+            if (now - start < STALL_GRACE_MS || fastest >= STALL_RPM) stillSince = 0;
+            else if (!stillSince) stillSince = now;
+            else if (now - stillSince >= STALL_HOLD_MS) { stalled = true; break; }
+            pros::delay(10);
+        }
+        const double reached = liftPositionDeg();
+        mtx.take();
+        lift.move_absolute(reached, 200); // hold there instead of pushing into the end stop
+        mtx.give();
+        runlog::event("level %s: lift %.0f -> %.0f deg up to the stall in %d ms: %s", cfg.levels[idx].name, from,
+                      reached, int(pros::millis() - start), stalled ? "stalled" : "NO stall before the timeout");
+        if (cb.stepCount > 0) liftPlayCombo(cb.steps, cb.stepCount, false);
+        if (armStarted) waitArm(8000);
+        return;
+    }
     lift.move_absolute(angle, 200);
     mtx.give();
     const uint32_t start = pros::millis();

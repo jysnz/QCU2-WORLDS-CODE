@@ -21,14 +21,14 @@ extern lemlib::TrackingWheel horizontalTracking; // main.cpp
 namespace {
 
 constexpr int kMaxSamples = 2400; // 20 ms apart: 48 s, longer than a VEX U autonomous
-constexpr int kMaxEvents = 400;
+constexpr int kMaxEvents = 1000; // the motor-power lines alone take ~7 a second: 400 ran out ~40 s into a run
 constexpr int kMaxSegs = 96; // sensor-check segments: one per plan step (or per motion)
 constexpr uint32_t kPeriodMs = 20;
 constexpr int kSamplesPerLine = 5;
 constexpr int kLineGapMs = 90;   // between lines: faster than this crowds out the live updates
 constexpr int kKeepEvery = 3;    // long runs: outside a pin approach only every 3rd sample is sent
 constexpr int kSendAllBelow = 400; // ...but a run this short is sent in full
-constexpr int kMaxLines = 1024;  // BEGIN + H + segments + events + sample lines + END
+constexpr int kMaxLines = 1536;  // BEGIN + H + segments + events + sample lines + END
 
 struct Sample {
   uint32_t ms;

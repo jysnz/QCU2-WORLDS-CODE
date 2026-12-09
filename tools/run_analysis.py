@@ -775,7 +775,10 @@ def format_report(run, flat=None, start=None):
     if run["events"]:
         L.append("")
         L.append("EVENTS")
-        for e in run["events"][:80]:
+        if len(run["events"]) in (400, 1000):  # kMaxEvents in src/run_log.cpp (older / newer program)
+            last = max(e["ms"] for e in run["events"]) / 1000
+            L.append(f"  (the brain's event list filled up: nothing after {last:.2f} s was recorded)")
+        for e in run["events"]:
             L.append(f"  {e['ms'] / 1000:6.2f} s  step {e['step']:3d}  {e['what']:<44} "
                      f"({e['x']:.1f}, {e['y']:.1f}) {e['th']:.1f} deg")
     return "\n".join(L)

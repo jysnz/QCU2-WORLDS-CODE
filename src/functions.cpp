@@ -244,6 +244,96 @@ bool turnHold(float theta, int timeoutMs, float maxSpeed, bool hold, bool (*canc
   return ok;
 }
 
+// ── hold position ──
+bool holdPosition(int timeoutMs, float maxSpeed, bool (*cancelled)()) {
+  constexpr float BACK_IN = 1.5f;      // pushed further than this from the spot: drive back
+  constexpr float THERE_IN = 0.5f;     // ... until it is this close again
+  constexpr float DRIVE_KP = 12;       // drive power per inch off the spot. Overshoots: lower it. Too gentle: raise it
+  constexpr float SLOW_IN = 3;         // closer than this, steer less (it would spin on the spot)
+  constexpr float TURN_KP = 9.5f;      // as turnHold: turn power per degree to go ...
+  constexpr float TURN_KD = 90;        // ... per degree of change in 10 ms
+  constexpr float TURN_MIN = 12;       // power that still turns it
+  constexpr float HEADING_DEG = 2.0f;  // turned further than this: turn back
+  constexpr float FACING_DEG = 0.75f;  // ... until this close
+  constexpr float GIVE_UP_IN = 36;     // further than this is bad odometry, not a push: stop
+  constexpr float degrees = 57.2957795f;
+
+  MotionGate::start();
+  if (!MotionGate::running()) return false; // every motion was cancelled
+  const uint32_t began = pros::millis();
+  const float top = std::clamp(std::fabs(maxSpeed), TURN_MIN, 127.0f);
+  const lemlib::Pose spot = chassis.getPose();
+  const auto leftMode = chassisLeft.get_brake_mode(0), rightMode = chassisRight.get_brake_mode(0);
+  chassisLeft.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD); // standing still it resists a push by itself
+  chassisRight.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
+  bool returning = false, turning = false, braked = false, gaveUp = false;
+  int pushes = 0;
+  float prevErr = 0;
+  for (bool first = true;; first = false) {
+    if (!first) pros::delay(10);
+    const uint32_t now = pros::millis();
+    if ((cancelled && cancelled()) || !MotionGate::running()) break;
+    if (timeoutMs > 0 && int(now - began) >= timeoutMs) break;
+    if (pros::competition::is_connected() && pros::competition::is_disabled()) break; // the period is over
+    const lemlib::Pose p = chassis.getPose();
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.theta)) break;
+    const float dx = spot.x - p.x, dy = spot.y - p.y, dist = std::hypot(dx, dy);
+    if (dist > GIVE_UP_IN) {
+      gaveUp = true;
+      break;
+    }
+    if (!returning && dist > BACK_IN) returning = true, pushes++;
+    else if (returning && dist < THERE_IN) returning = false;
+
+    float drive = 0, turn = 0;
+    if (returning) {
+      // straight at the spot, forwards or backwards: whichever way it faces it already
+      float err = wrap180(std::atan2(dx, dy) * degrees - p.theta);
+      const bool backwards = std::fabs(err) > 90;
+      if (backwards) err = wrap180(err + 180);
+      drive = std::min(DRIVE_KP * dist, top) * std::cos(err / degrees) * (backwards ? -1.0f : 1.0f);
+      turn = std::clamp(TURN_KP * err, -top, top) * std::min(1.0f, dist / SLOW_IN);
+      prevErr = 0;
+      turning = false;
+    } else {
+      // on the spot: face the way it faced
+      const float err = wrap180(spot.theta - p.theta);
+      if (!turning && std::fabs(err) > HEADING_DEG) turning = true;
+      else if (turning && std::fabs(err) < FACING_DEG) turning = false;
+      if (turning) {
+        turn = TURN_KP * err + TURN_KD * (first ? 0.0f : err - prevErr);
+        if (std::fabs(turn) < TURN_MIN) turn = std::copysign(TURN_MIN, err);
+        turn = std::clamp(turn, -top, top);
+      }
+      prevErr = err;
+    }
+    if (drive == 0 && turn == 0) {
+      if (!braked) { // once: braking again every tick would let a slow push creep it away
+        chassisLeft.brake();
+        chassisRight.brake();
+        braked = true;
+      }
+      continue;
+    }
+    braked = false;
+    const float scale = std::max(1.0f, (std::fabs(drive) + std::fabs(turn)) / 127.0f);
+    chassisLeft.move(int(std::lround((drive + turn) / scale)));
+    chassisRight.move(int(std::lround((drive - turn) / scale)));
+  }
+  chassisLeft.brake();
+  chassisRight.brake();
+  pros::delay(50);
+  chassisLeft.set_brake_mode_all(leftMode);
+  chassisRight.set_brake_mode_all(rightMode);
+  const lemlib::Pose end = chassis.getPose();
+  runlog::event("hold position at (%.1f, %.1f, %.1f): pushed off %d time(s), ended %.2f in / %.1f deg away, %d ms%s",
+                spot.x, spot.y, spot.theta, pushes, std::hypot(end.x - spot.x, end.y - spot.y),
+                wrap180(spot.theta - end.theta), int(pros::millis() - began),
+                gaveUp ? " (gave up: more than 36 in off, odometry?)" : "");
+  MotionGate::end();
+  return !gaveUp;
+}
+
 // ── drive straight ──
 // Drives `inches` (negative = backwards) along the heading it starts with: the forward tracking wheel
 // measures the distance, the IMU holds the heading. It never steers at a point, so it cannot arc.
@@ -450,6 +540,56 @@ bool driveUntilStall(float x, float y, float theta, bool forwards, float maxSpee
   MotionGate::travelled(-1);
   MotionGate::end();
   return stalled;
+}
+
+// ─── Odometry reset from the wall sensors ─────────────────────────────────────
+// The field walls are at x, y = +-72 in. A sensor's reading (offset applied, DISTANCE_DEFAULT_OFFSETS_MM) is
+// taken as the distance from the tracking center to the wall along the beam: the offsets carry the geometry.
+constexpr float ODOM_RESET_WALL_IN = 72.0f;
+constexpr float ODOM_RESET_MAX_SKEW_DEG = 10.0f; // beam further off square to the wall than this: skipped
+
+// One sensor's fix. beamDeg: the beam's heading on the field (0 = +y, clockwise, like LemLib's theta).
+// Sets pose.x or pose.y (whichever wall the beam faces) and returns true, or leaves the pose alone.
+static bool odomResetFromSensor(int sensor, float beamDeg, float maxCorrection, lemlib::Pose &pose) {
+  const char *name = DISTANCE_SENSOR_NAMES[sensor];
+  const float snapped = std::round(beamDeg / 90.0f) * 90.0f;
+  const float skew = beamDeg - snapped;
+  if (std::fabs(skew) > ODOM_RESET_MAX_SKEW_DEG) {
+    runlog::event("odomReset: %s skipped, beam %.1f deg off square to the wall", name, skew);
+    return false;
+  }
+  const float mm = distanceAverageMm(sensor);
+  if (mm < 0) {
+    runlog::event("odomReset: %s skipped, no steady reading", name);
+    return false;
+  }
+  const float rad = beamDeg * float(M_PI) / 180.0f;
+  const float dx = std::sin(rad), dy = std::cos(rad);
+  const float reach = mm / 25.4f; // tracking center to the wall, along the beam
+  const bool onX = std::fabs(dx) > std::fabs(dy);
+  const float wall = (onX ? dx : dy) > 0 ? ODOM_RESET_WALL_IN : -ODOM_RESET_WALL_IN;
+  const float fixed = wall - reach * (onX ? dx : dy);
+  float &axis = onX ? pose.x : pose.y;
+  if (std::fabs(fixed - axis) > maxCorrection) {
+    runlog::event("odomReset: %s skipped, %c would move %.1f in (max %.1f): not the wall? (%.0f mm)", name,
+                  onX ? 'x' : 'y', fixed - axis, maxCorrection, mm);
+    return false;
+  }
+  runlog::event("odomReset: %s %.0f mm -> %c %.1f -> %.1f", name, mm, onX ? 'x' : 'y', axis, fixed);
+  axis = fixed;
+  return true;
+}
+
+bool odomReset(bool useBack, bool useLeft, float maxCorrection) {
+  chassis.waitUntilDone();
+  lemlib::Pose pose = chassis.getPose();
+  const lemlib::Pose was = pose;
+  bool any = false;
+  if (useBack) any |= odomResetFromSensor(DISTANCE_BACK, pose.theta + 180.0f, maxCorrection, pose);
+  if (useLeft) any |= odomResetFromSensor(DISTANCE_LEFT, pose.theta - 90.0f, maxCorrection, pose);
+  if (any) chassis.setPose(pose.x, pose.y, was.theta);
+  runlog::event("odomReset: (%.1f, %.1f) -> (%.1f, %.1f)%s", was.x, was.y, pose.x, pose.y, any ? "" : ", left alone");
+  return any;
 }
 
 // goToPin, with the claw sensor (VL53L0X) driving the last few inches:

@@ -24,6 +24,10 @@ struct Routine {
 const Routine kRoutines[] = {
     {"new_route_copy_real", "NEW ROUTE COPY REAL", "full routine", new_route_copy_real},
     {"new_route", "NEW ROUTE", "short auto", new_route},
+    {"finalllllllllllllllll", "FINAL", "full routine", finalllllllllllllllll},
+    {"finallll_skills", "FINAL SKILLS", "skills", finallll_skills},
+    {"skills", "SKILLS", "skills", skills},
+    {"new_optimal", "NEW OPTIMAL", "empty so far", new_optimal},
 };
 constexpr int kCount = (int)std::size(kRoutines);
 static_assert(kCount <= 10, "the AUTONS page fits 10 routines");

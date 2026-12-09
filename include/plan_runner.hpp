@@ -12,7 +12,7 @@ enum Kind {
     LIFT_LEVEL, CLAW, HOME_LIFT, GO_PIN, SHOOT, AUTO_GRAB, SHOOT_AT, ODOM_RESET, LIFT_COMBO, HOME_CLAW_ARM,
     PIN_PICKUP, LIFT_WAIT, STALL_RESET, DRIVE_STRAIGHT,
     GO_MATCHLOAD, // never sent: the planner expands it (its number keeps the ones after it in step)
-    LIFT_ANGLE, HOLD_TURN, CLAW_ARM_ANGLE,
+    LIFT_ANGLE, HOLD_TURN, CLAW_ARM_ANGLE, HOLD_POSITION,
     WAIT_UNTIL, // the brain only: chassis.waitUntil(theta) on the motion that is running
     KIND_COUNT
 };

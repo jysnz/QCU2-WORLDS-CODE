@@ -173,10 +173,18 @@ void runStep(const Step &s) {
         driveUntilStall(s.x, s.y, s.theta, s.forwards, s.maxSpeed, s.timeoutMs, s.minSpeed, int(s.earlyExit), s.drift,
                         [] { return cancelRun.load() || workerExit.load(); });
         break;
+    case ODOM_RESET: // dirIdx = sensor mask (1 back, 2 left), exit = max correction (in)
+        waitForPlannerMotion();
+        odomReset(s.dirIdx & 1, s.dirIdx & 2, s.earlyExit);
+        break;
     case HOLD_TURN: // sideIdx 0 = hold position, 1 = just turn
         waitForPlannerMotion();
         turnHold(s.theta, s.timeoutMs, s.maxSpeed, s.sideIdx == 0,
                  [] { return cancelRun.load() || workerExit.load(); });
+        break;
+    case HOLD_POSITION: // hold where it is now for timeoutMs (0 = until stopped / the auton ends)
+        waitForPlannerMotion();
+        holdPosition(s.timeoutMs, s.maxSpeed, [] { return cancelRun.load() || workerExit.load(); });
         break;
     case DRIVE_STRAIGHT: // the theta slot carries the inches
         waitForPlannerMotion();

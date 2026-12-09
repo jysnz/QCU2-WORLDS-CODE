@@ -55,7 +55,7 @@ pros::Motor claw_arm(19);  // Y = forward, RIGHT = backward (see jawheadControl)
 
 // ADI devices on the Brain.
 pros::adi::Pneumatics lift_arm_orientation('A', false);  // RIGHT toggles it
-pros::adi::Pneumatics claw_piston('B', false);
+pros::adi::Pneumatics claw_piston('C', false);
 pros::adi::DigitalIn lift_limit_switch('D');
 
 // What the IMU reads after the robot is turned a true 360 degrees (356.05 was measured on the debi

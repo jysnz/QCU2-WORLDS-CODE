@@ -66,7 +66,8 @@ KINDS = ["turnToHeading", "turnToPoint", "swingToHeading", "swingToPoint",
          "goToMatchload",               # (like shootAtGoal, never reaches it)
          "liftToAngle",                 # 24: the lift to any angle
          "holdTurn",                    # 25: turn in place, holding the spot
-         "clawArmToAngle"]              # 26: the claw arm motor to any angle
+         "clawArmToAngle",              # 26: the claw arm motor to any angle
+         "holdPose"]                    # 27: stay where it is; pushed off, drive back (end of the auton)
 # index 16 = StepKind::ODOM_RESET (15 is the brain's RELOCALIZE; shootAtGoal never reaches it)
 MOTIONS = set(KINDS[:6])   # the ones that actually drive (async on the robot)
 # goToPin drives too, but it is one blocking call (open claws, lift, drive, close claws), so it
@@ -764,7 +765,7 @@ def shoot_points(goal, side, standoff, clr, toward=None):
 # the map at the pose where they happen.
 FUNCTIONS = ["homeClawArm", "liftCombo", "liftToLevel", "claw", "homeLift", "shootToGoal", "autoGrabPin", "odomReset",
              "pinPickup", "liftWait", "stallReset", "driveStraight", "liftToAngle", "holdTurn",
-             "clawArmToAngle"]
+             "clawArmToAngle", "holdPose"]
 FUNCTION_COLORS = {k: "#d8d8d8" for k in FUNCTIONS}   # neutral: no colour per function
 
 
@@ -929,6 +930,9 @@ KIND_PARAMS = {
     "clawArmToAngle": ["armAngle", "waitLift", "timeout"],
     # turn in place to theta, correcting forward / backward creep (brain: turnHold)
     "holdTurn": ["theta", "holdPosition", "maxSpeed", "timeout"],
+    # hold the pose the robot has when this block starts: pushed off it, drive back and face the same way
+    # again, for `timeout` ms (0 = until the autonomous period ends). Put it last. (brain: holdPosition)
+    "holdPose": ["maxSpeed", "timeout"],
     "homeLift": ["waitLift"],
     "homeClawArm": [],
     # fetch the pin at (x, y): open claws, lift to `level` while driving, close claws as soon as the
@@ -1014,6 +1018,8 @@ def new_block(kind, **overrides):
         b["maxSpeed"], b["timeout"] = 80, 1500
     if kind == "stallReset":
         b["maxSpeed"], b["minSpeed"] = STALL_RESET_SPEED, STALL_RESET_MIN
+    if kind == "holdPose":
+        b["timeout"] = 0                # until the autonomous period ends
     if kind == "shootAtGoal":   # starts at what the window's path spacing gave before this was a setting
         b["earlyExitRange"] = float(PLAN_CTX["exit"])
     b.update(overrides)
@@ -1070,6 +1076,8 @@ def block_code(b):
     if k == "holdTurn":
         hold = "true" if b.get("holdPosition", "YES") == "YES" else "false"
         return f"turnHold({b['theta']:.2f}, {int(b['timeout'])}, {b['maxSpeed']:.0f}, {hold});"
+    if k == "holdPose":
+        return f"holdPosition({int(b['timeout'])}, {b['maxSpeed']:.0f});"
     if k == "liftToAngle":
         asynchronous = "false" if b["waitLift"] == "YES" else "true"
         return f"liftRunAngle({lift_angle(b):.1f}, {asynchronous}, {int(b['timeout'])});"
@@ -1180,7 +1188,7 @@ KIND_GLYPH = {"moveToPoint": "→", "moveToPose": "↝", "turnToHeading": "↻",
               "waitUntilDone": "·", "liftToLevel": "⇧", "claw": "◐", "homeLift": "⌂",
               "goToPin": "●", "pinPickup": "●", "liftWait": "◌", "goToMatchload": "✦", "shootToGoal": "✦", "autoGrabPin": "◉", "shootAtGoal": "✦",
               "odomReset": "⌖", "stallReset": "⇥", "driveStraight": "↑", "liftToAngle": "⇧", "holdTurn": "↻",
-              "clawArmToAngle": "∠"}
+              "clawArmToAngle": "∠", "holdPose": "⚓"}
 ROW_COLORS = {"drive": "#e8eaf0", "func": "#9db4ff", "quiet": "#6b7280"}
 
 
@@ -1218,6 +1226,9 @@ def block_summary(b):
     if k == "holdTurn":
         return (f"holdTurn to {b['theta']:g}" + ("" if b.get("holdPosition", "YES") == "YES" else " (hold off)")
                 + f" speed {b['maxSpeed']:g} {int(b['timeout'])}ms")
+    if k == "holdPose":
+        return (f"holdPosition speed {b['maxSpeed']:g} "
+                + (f"{int(b['timeout'])}ms" if int(b["timeout"]) > 0 else "until the auton ends"))
     if k == "liftToAngle":
         return f"liftToAngle {lift_angle(b):g} deg" + (" (async)" if b["waitLift"] == "NO" else "")
     if k == "clawArmToAngle":
@@ -1288,6 +1299,8 @@ def block_to_plan_add(b):
     if b["kind"] == "holdTurn":         # sideIdx 0 = hold position, 1 = just turn
         return "PLAN ADD {} 0 0 {:.2f} {} 1 0 {} {:.1f} 0 0 0.6 0".format(
             k, b["theta"], t, 0 if b.get("holdPosition", "YES") == "YES" else 1, b.get("maxSpeed", 127))
+    if b["kind"] == "holdPose":         # timeout 0 = until stopped / the auton ends
+        return "PLAN ADD {} 0 0 0 {} 1 0 0 {:.1f} 0 0 0.6 0".format(k, t, b.get("maxSpeed", 127))
     if b["kind"] == "liftToAngle":      # the heading slot = the degrees, sideIdx = 0 wait / 1 don't
         return "PLAN ADD {} 0 0 {:.1f} {} 1 0 {} 127 0 0 0.6 0".format(
             k, lift_angle(b), t, 0 if b["waitLift"] == "YES" else 1)
@@ -1784,6 +1797,11 @@ def parse_auto_line(line):
         if len(pos) > 3:
             vals["holdPosition"] = "YES" if pos[3] == "true" else "NO"
         return new_block("holdTurn", **vals)
+    if fn == "holdPosition":        # holdPosition(timeout[, maxSpeed])
+        vals = dict(timeout=int(float(pos[0])))
+        if len(pos) > 1:
+            vals["maxSpeed"] = float(pos[1])
+        return new_block("holdPose", **vals)
     if fn == "liftRunAngle":
         return new_block("liftToAngle", angle=float(pos[0]),
                          waitLift="NO" if pos[1] == "true" else "YES", timeout=int(pos[2]))

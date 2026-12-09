@@ -1637,7 +1637,7 @@ class PlannerWindow(tk.Toplevel):
         cards = [(kind, None) for kind in ("liftToLevel", "liftToAngle", "claw", "clawArmToAngle",
                                             "homeLift", "homeClawArm",
                                             "goToPin", "shootAtGoal", "goToMatchload", "odomReset",
-                                            "stallReset", "driveStraight", "holdTurn")]
+                                            "stallReset", "driveStraight", "holdTurn", "holdPose")]
         cards.extend(("liftCombo", name) for name in LIFT_COMBOS)
         for i, (kind, combo) in enumerate(cards):
             self._functionButton(fgrid, kind, combo).grid(row=i // 3, column=i % 3,
@@ -1827,7 +1827,8 @@ class PlannerWindow(tk.Toplevel):
                        "odomReset": ("Odom reset", "x/y from walls"),
                        "stallReset": ("Stall reset", "drive to wall, set pose"),
                        "driveStraight": ("Drive straight", "so many inches"),
-                       "holdTurn": ("Hold turn", "turn, stay on spot")}
+                       "holdTurn": ("Hold turn", "turn, stay on spot"),
+                       "holdPose": ("Hold position", "pushed: go back, last")}
 
     def _functionButton(self, parent, kind, combo=None):
         """A robot-function button: a dark card with a title and a caption that
@@ -5338,6 +5339,9 @@ class PlannerWindow(tk.Toplevel):
                          "maxSpeed": "max speed", "minSpeed": "min speed (at wall)",
                          "stallMs": "stalled for (ms)", "stallRpm": "stall below (rpm)",
                          "timeout": "give up after (ms)"}.get(name, label)
+            if b["kind"] == "holdPose":         # holds the pose it has when the block starts
+                label = {"maxSpeed": "max speed (back)",
+                         "timeout": "hold for (ms, 0 = to the end)"}.get(name, label)
             box_parent = self.paramFrame
             if groups:
                 title = next(t for t, members in groups if name in members)

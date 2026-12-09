@@ -1,6 +1,0 @@
-RUN REPORT  #4  ?  INCOMPLETE  10.84 s  (50 samples every 20 ms)
-start pose (-10.8, -51.6) -49.9 deg   end pose (-50.7, -59.0) 31.5 deg
-WARNING: only 10 of ? lines of this recording arrived, even after asking the robot again (0 requests sent, the robot acknowledged 0). What follows is what did arrive.
-
-SENSOR CHECK: this recording has no sensor data (the robot's firmware is older than this report, or those lines never arrived).
-(no steps or pin grabs were logged in this run)
