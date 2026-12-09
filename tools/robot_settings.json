@@ -1,5 +1,5 @@
 {
   "clawSide": "BACK",
-  "saveLog": true,
+  "saveLog": false,
   "pinSensor": true
 }

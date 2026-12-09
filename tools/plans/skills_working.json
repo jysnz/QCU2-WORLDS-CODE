@@ -11,7 +11,7 @@
       "y": -29.3,
       "timeout": 1550,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -38,7 +38,7 @@
       "y": -34.6,
       "timeout": 1400,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 2.0,
       "decelRange": 0.0,
@@ -53,7 +53,7 @@
       "theta": 141.3,
       "timeout": 1950,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 6.0
     },
@@ -67,10 +67,10 @@
       "level": "Level2",
       "timeout": 2050,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "reach": 9.5,
       "decelRange": 10.0,
-      "decelSpeed": 40,
+      "decelSpeed": 40.0,
       "earlyExitRange": 2.0,
       "wallPin": false,
       "useVision": true,
@@ -84,7 +84,7 @@
       "timeout": 2800,
       "forwards": true,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 3.0
     },
@@ -97,7 +97,7 @@
       "y": -30.5,
       "timeout": 1550,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -130,7 +130,7 @@
       "y": -39.0,
       "timeout": 1800,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 6.0,
       "decelRange": 0.0,
@@ -145,7 +145,7 @@
       "theta": 55.9,
       "timeout": 2450,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 3.0
     },
@@ -159,10 +159,10 @@
       "level": "Level3",
       "timeout": 2600,
       "forwards": true,
-      "maxSpeed": 127,
-      "reach": 9.8,
+      "maxSpeed": 127.0,
+      "reach": 10.5,
       "decelRange": 10.0,
-      "decelSpeed": 40,
+      "decelSpeed": 40.0,
       "earlyExitRange": 2.0,
       "wallPin": false,
       "useVision": true,
@@ -180,7 +180,7 @@
       "timeout": 2450,
       "forwards": true,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 3.0
     },
@@ -193,8 +193,8 @@
       "y": -26.7,
       "timeout": 1550,
       "forwards": true,
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
       "decelSpeed": 40,
@@ -222,11 +222,11 @@
     },
     {
       "kind": "moveToPoint",
-      "x": -52.0,
+      "x": -54.9,
       "y": -60.2,
       "timeout": 2700,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 2.0,
       "decelRange": 0.0,
@@ -241,7 +241,7 @@
       "theta": 269.9,
       "timeout": 2400,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 2.0
     },
@@ -250,12 +250,12 @@
     },
     {
       "kind": "moveToPoint",
-      "x": -56.4,
-      "y": -60.2,
+      "x": -60.1,
+      "y": -61.0,
       "timeout": 1250,
       "forwards": true,
-      "maxSpeed": 127,
-      "minSpeed": 0,
+      "maxSpeed": 127.0,
+      "minSpeed": 0.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
       "decelSpeed": 40,
@@ -274,7 +274,7 @@
       "level": "Level4",
       "position": "LIFT",
       "waitLift": "NO",
-      "timeout": 5000
+      "timeout": 10000
     },
     {
       "kind": "moveToPoint",
@@ -282,7 +282,7 @@
       "y": -40.5,
       "timeout": 2150,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -293,11 +293,17 @@
       "kind": "waitUntilDone"
     },
     {
+      "kind": "odomReset",
+      "odomBack": "YES",
+      "odomLeft": "YES",
+      "maxCorrection": 4.0
+    },
+    {
       "kind": "turnToHeading",
-      "theta": 1.0,
-      "timeout": 3100,
+      "theta": 0.0,
+      "timeout": 2450,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0
     },
@@ -310,7 +316,7 @@
       "y": -32.2,
       "timeout": 1550,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -343,7 +349,7 @@
       "y": -53.7,
       "timeout": 1950,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 6.0,
       "decelRange": 0.0,
@@ -360,7 +366,7 @@
       "timeout": 1550,
       "forwards": false,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0
     },
@@ -369,11 +375,11 @@
     },
     {
       "kind": "moveToPoint",
-      "x": -56.1,
-      "y": -60.2,
+      "x": -58.8,
+      "y": -60.1,
       "timeout": 1700,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -397,11 +403,11 @@
     },
     {
       "kind": "moveToPoint",
-      "x": -47.3,
-      "y": -41.4,
+      "x": -49.6,
+      "y": -41.7,
       "timeout": 2100,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -422,7 +428,7 @@
       "theta": 360.0,
       "timeout": 2400,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0
     },
@@ -431,11 +437,11 @@
     },
     {
       "kind": "moveToPoint",
-      "x": -47.3,
-      "y": -33.1,
-      "timeout": 1350,
+      "x": -49.0,
+      "y": -31.1,
+      "timeout": 1450,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 90.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -473,7 +479,7 @@
       "y": -53.7,
       "timeout": 1950,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 6.0,
       "decelRange": 0.0,
@@ -490,7 +496,7 @@
       "timeout": 1550,
       "forwards": false,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0
     },
@@ -499,11 +505,11 @@
     },
     {
       "kind": "moveToPoint",
-      "x": -56.1,
-      "y": -60.2,
+      "x": -58.5,
+      "y": -60.1,
       "timeout": 1700,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -527,11 +533,11 @@
     },
     {
       "kind": "moveToPoint",
-      "x": -47.3,
-      "y": -41.4,
+      "x": -47.9,
+      "y": -36.4,
       "timeout": 2100,
       "forwards": false,
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -552,7 +558,7 @@
       "theta": 360.0,
       "timeout": 2400,
       "direction": "AUTO",
-      "maxSpeed": 127,
+      "maxSpeed": 127.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0
     },
@@ -562,10 +568,10 @@
     {
       "kind": "moveToPoint",
       "x": -47.3,
-      "y": -33.1,
-      "timeout": 1350,
+      "y": -31.4,
+      "timeout": 1450,
       "forwards": true,
-      "maxSpeed": 127,
+      "maxSpeed": 90.0,
       "minSpeed": 60.0,
       "earlyExitRange": 0.0,
       "decelRange": 0.0,
@@ -587,145 +593,6 @@
       "odomBack": "YES",
       "odomLeft": "YES",
       "maxCorrection": 4.0
-    },
-    {
-      "kind": "homeLift",
-      "waitLift": "NO"
-    },
-    {
-      "kind": "liftCombo",
-      "combo": "arm_stall_down",
-      "waitLift": "NO"
-    },
-    {
-      "kind": "moveToPoint",
-      "x": -48.4,
-      "y": -53.7,
-      "timeout": 1950,
-      "forwards": false,
-      "maxSpeed": 127,
-      "minSpeed": 60.0,
-      "earlyExitRange": 6.0,
-      "decelRange": 0.0,
-      "decelSpeed": 40,
-      "decelSteps": 1
-    },
-    {
-      "kind": "waitUntilDone"
-    },
-    {
-      "kind": "swingToHeading",
-      "theta": 270.0,
-      "side": "RIGHT",
-      "timeout": 1550,
-      "forwards": false,
-      "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 60.0,
-      "earlyExitRange": 0.0
-    },
-    {
-      "kind": "waitUntilDone"
-    },
-    {
-      "kind": "moveToPoint",
-      "x": -56.1,
-      "y": -60.2,
-      "timeout": 1700,
-      "forwards": true,
-      "maxSpeed": 127,
-      "minSpeed": 60.0,
-      "earlyExitRange": 0.0,
-      "decelRange": 0.0,
-      "decelSpeed": 40,
-      "decelSteps": 1
-    },
-    {
-      "kind": "waitUntilDone"
-    },
-    {
-      "kind": "claw",
-      "clawWhich": "CLAW",
-      "clawState": "OFF"
-    },
-    {
-      "kind": "liftToLevel",
-      "level": "Level7",
-      "position": "LIFT",
-      "waitLift": "NO",
-      "timeout": 2000
-    },
-    {
-      "kind": "moveToPoint",
-      "x": -47.3,
-      "y": -41.4,
-      "timeout": 2100,
-      "forwards": false,
-      "maxSpeed": 127,
-      "minSpeed": 60.0,
-      "earlyExitRange": 0.0,
-      "decelRange": 0.0,
-      "decelSpeed": 40,
-      "decelSteps": 1
-    },
-    {
-      "kind": "waitUntilDone"
-    },
-    {
-      "kind": "odomReset",
-      "odomBack": "YES",
-      "odomLeft": "YES",
-      "maxCorrection": 4.0
-    },
-    {
-      "kind": "turnToHeading",
-      "theta": 360.0,
-      "timeout": 2400,
-      "direction": "AUTO",
-      "maxSpeed": 127,
-      "minSpeed": 60.0,
-      "earlyExitRange": 0.0
-    },
-    {
-      "kind": "waitUntilDone"
-    },
-    {
-      "kind": "moveToPoint",
-      "x": -47.3,
-      "y": -33.1,
-      "timeout": 1350,
-      "forwards": true,
-      "maxSpeed": 127,
-      "minSpeed": 60.0,
-      "earlyExitRange": 0.0,
-      "decelRange": 0.0,
-      "decelSpeed": 40,
-      "decelSteps": 1
-    },
-    {
-      "kind": "waitUntilDone"
-    },
-    {
-      "kind": "liftToLevel",
-      "level": "Level7",
-      "position": "DROP",
-      "waitLift": "YES",
-      "timeout": 2000
-    },
-    {
-      "kind": "odomReset",
-      "odomBack": "YES",
-      "odomLeft": "YES",
-      "maxCorrection": 4.0
-    },
-    {
-      "kind": "homeLift",
-      "waitLift": "NO"
-    },
-    {
-      "kind": "liftCombo",
-      "combo": "arm_stall_down",
-      "waitLift": "NO"
     }
   ],
   "waypoints": []

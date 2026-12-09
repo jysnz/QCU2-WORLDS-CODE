@@ -180,7 +180,7 @@ const std::uint32_t RESETUP_MS = 1000;
 // ─── Lost-reading watchdog: resets the ESP32 ─────────────────────────────────
 // While the robot is enabled (autonomous or driver control), a sensor that HAS been reading and then gets lost
 // -- the ESP32 reports it dead (-2), or the frames stop coming -- for LOST_MS makes the brain send "RESET" to the
-// ESP32 over RS-485, and the ESP32 restarts (VL53L0X_Code.ino, checkBrainCommands). "No target" (-1) is a
+// ESP32 over RS-485, and the ESP32 restarts (VL53L0X_Single.ino, checkBrainCommands). "No target" (-1) is a
 // reading, not a loss: the claw sees nothing most of the time.
 // Only a sensor seen working since the last reset counts, so a sensor that is unplugged, or does not come back
 // after a reset, does not restart the ESP32 over and over (which would also blank the sensors that do work).

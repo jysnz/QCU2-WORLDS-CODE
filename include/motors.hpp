@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include "pros/rtos.hpp"
 
@@ -26,12 +27,58 @@ extern pros::adi::DigitalIn lift_limit_switch;     // bottom of lift travel
 // IMU whose readings are scaled by 360 / scale, so a turn that reads `scale` degrees counts
 // as exactly 360 (same idea as mikLib's inertial scale). LemLib reads heading through
 // get_rotation(), so the correction reaches odometry without patching LemLib.
+//
+// Glitch guard: once the IMU has given a good reading, a reading that is not a number (cable out)
+// or moves faster than any robot turns (MAX_DEG_PER_S) is not passed on. The last good rotation is
+// returned instead, and a jump is folded into `offset` so the heading carries on from where it was
+// (an IMU that comes back reading ~0 does not throw the pose around). While it calibrates the raw
+// reading passes through untouched, so code that waits for a finite rotation still works.
 class ScaledImu : public pros::Imu {
   double scale;
+  static constexpr double MAX_DEG_PER_S = 1500; // same limit as the run log's "imujump" (30 deg / 20 ms)
+  mutable pros::Mutex guard;
+  mutable double offset = 0, lastGood = 0;
+  mutable bool haveGood = false;
+  mutable std::uint32_t lastAt = 0;
+  mutable int glitches = 0;
 
 public:
   ScaledImu(std::uint8_t port, double scale) : pros::Imu(port), scale(scale) {}
-  double get_rotation() const override { return pros::Imu::get_rotation() * 360.0 / scale; }
+  double get_rotation() const override {
+    const double raw = pros::Imu::get_rotation();
+    const std::uint32_t now = pros::millis();
+    guard.take();
+    double out;
+    if (!haveGood) {
+      out = raw * 360.0 / scale;
+      if (std::isfinite(raw) && !is_calibrating()) {
+        haveGood = true;
+        offset = 0;
+        lastGood = out;
+      }
+    } else if (!std::isfinite(raw)) {
+      if (is_calibrating()) { // a deliberate recalibration: start over, pass the raw value through
+        haveGood = false;
+        out = raw;
+      } else {
+        glitches++;
+        out = lastGood;
+      }
+    } else {
+      out = raw * 360.0 / scale + offset;
+      const double dt = std::max<std::uint32_t>(now - lastAt, 20) / 1000.0;
+      if (std::fabs(out - lastGood) > MAX_DEG_PER_S * dt) {
+        glitches++;
+        offset += lastGood - out; // ignore the jump, keep following the turns after it
+        out = lastGood;
+      }
+      lastGood = out;
+    }
+    lastAt = now;
+    guard.give();
+    return out;
+  }
+  int glitchCount() const { return glitches; } // readings the guard did not pass on
   double get_heading() const override {
     double h = std::fmod(pros::Imu::get_heading() * 360.0 / scale, 360.0);
     return h < 0 ? h + 360.0 : h; // scaling can push a reading outside 0..360

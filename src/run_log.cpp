@@ -72,6 +72,7 @@ struct Health {
   float rate0, rate1, drift0, drift1;  // the IMU drift correction when the run began / ended
   float leftAbs, rightAbs;             // inches each drive side rolled, either direction
   double leftPos0, rightPos0;          // get_position() of each side when the run began
+  int imuGlitch0, vertGlitch0, horGlitch0; // the sensor guards' counts when the run began
 };
 
 Sample samples[kMaxSamples];
@@ -195,7 +196,7 @@ void healthTick() {
   Seg &g = segs[nSegs - 1];
   hs.wasMoving = moving;
 
-  if (!std::isfinite(im))
+  if (!std::isfinite(imu.rawRotation())) // `im` is guarded: it holds the last good value instead
     hs.imuBad++;
   if (!vOk)
     hs.vertBad++;
@@ -338,7 +339,10 @@ void formatBody(int n, char *line, int cap) {
              "lin=%.1f|rin=%.1f|lpos=%.2f|rpos=%.2f|lunit=%d|runit=%d|lgear=%d|rgear=%d",
              imu.is_installed() ? 1 : 0, verticalRotation.is_installed() ? 1 : 0,
              horizontalRotation.is_installed() ? 1 : 0, hs.imuBad, hs.vertBad, hs.horBad, hs.motBad,
-             hs.imuJump, hs.vertJump, hs.horJump, hs.rate0, hs.rate1, hs.drift0, hs.drift1,
+             // the guards stop a jump before it gets here: add the ones they caught
+             hs.imuJump + imu.glitchCount() - hs.imuGlitch0,
+             hs.vertJump + verticalRotation.glitchCount() - hs.vertGlitch0,
+             hs.horJump + horizontalRotation.glitchCount() - hs.horGlitch0, hs.rate0, hs.rate1, hs.drift0, hs.drift1,
              horizontalTracking.getOffset(), drivetrain.trackWidth, (unsigned)runMs, hs.leftAbs,
              hs.rightAbs, drivePosition(left_motor_group) - hs.leftPos0,
              drivePosition(right_motor_group) - hs.rightPos0,
@@ -457,6 +461,9 @@ void begin(const char *name) {
   snprintf(runName, sizeof(runName), "%s", name ? name : "run");
   runStatus[0] = '\0';
   hs = Health{};
+  hs.imuGlitch0 = imu.glitchCount();
+  hs.vertGlitch0 = verticalRotation.glitchCount();
+  hs.horGlitch0 = horizontalRotation.glitchCount();
   hs.leftPos0 = drivePosition(left_motor_group);
   hs.rightPos0 = drivePosition(right_motor_group);
   t0 = pros::millis();

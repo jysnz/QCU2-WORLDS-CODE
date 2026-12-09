@@ -26,11 +26,16 @@ const double PI = 3.14159265358979;
 const double KNOWN_INCHES = 48.0; // distance pushed during WHEEL CAL
 // SPIN CAL: the robot spins itself.
 const double SPIN_TURNS = 5;         // whole turns per run
-const double SPIN_MAX_POWER = 55;    // of 127: faster slips more
-const double SPIN_MIN_POWER = 22;    // slowest, easing into the last turn
-const double SPIN_SLEW = 1.0;        // power it may add per loop (20 ms): no wheel slip at the start
+// It holds a turning SPEED (from the IMU), not a power: the power keeps rising until the drivetrain's
+// friction gives way, however much that takes, then drops back to what holds the speed.
+const double SPIN_RATE = 120;        // deg/s while turning
+const double SPIN_END_RATE = 30;     // deg/s it eases down to over the last SPIN_EASE_DEG
+const double SPIN_EASE_DEG = 90;
+const double SPIN_GAIN = 0.05;       // power per (deg/s) of speed error, per loop
+const double SPIN_MAX_POWER = 110;   // of 127
+const double SPIN_SLEW = 3.0;        // power it may add per loop (20 ms): no wheel slip at the start
 const uint32_t SPIN_SETTLE_MS = 800; // stopped this long before measuring
-const uint32_t SPIN_STUCK_MS = 1500; // under 10 deg of turning in this long: give up
+const uint32_t SPIN_STUCK_MS = 1500; // at full power and under 10 deg of turning in this long: give up
 const uint32_t SPIN_LIMIT_MS = 45000;
 
 struct Rect {
@@ -53,8 +58,8 @@ double imuStart = 0, fwdStart = 0, sideStart = 0;
 double fwdDiameter = 0; // result of the forward push, kept until the sideways one finishes
 char status[64] = "tap a button";
 // SPIN CAL while it runs
-double spinPower = 0, spinCheckDeg = 0;
-uint32_t spinStarted = 0, spinCheckAt = 0, spinStoppedAt = 0;
+double spinPower = 0, spinCheckDeg = 0, spinLastTurned = 0, spinRate = 0;
+uint32_t spinStarted = 0, spinCheckAt = 0, spinStoppedAt = 0, spinLastAt = 0, spinShownAt = 0;
 int spinDir = 1; // swaps after every finished run, so two runs compare both directions
 
 float wrap360(float deg) {
@@ -208,8 +213,8 @@ void startSpinCal() {
   }
   fwdStart = verticalTracking.getDistanceTraveled();
   sideStart = horizontalTracking.getDistanceTraveled();
-  spinPower = spinCheckDeg = 0;
-  spinStarted = spinCheckAt = pros::millis();
+  spinPower = spinCheckDeg = spinLastTurned = spinRate = 0;
+  spinStarted = spinCheckAt = spinLastAt = spinShownAt = pros::millis();
   spinStoppedAt = 0;
   setMode(Mode::SPIN);
   setStatus("spinning %.0f turns - STOP or B aborts", SPIN_TURNS);
@@ -254,10 +259,12 @@ void spinCalTick() {
     return;
   }
   if (now - spinStarted >= SPIN_LIMIT_MS) return abortSpinCal("took too long");
-  if (now - spinCheckAt >= SPIN_STUCK_MS) {
-    if (turned - spinCheckDeg < 10) return abortSpinCal("robot not turning");
+  // Stuck only counts while at full power: below it, the power is still climbing to break the friction.
+  if (spinPower < SPIN_MAX_POWER || turned - spinCheckDeg >= 10) {
     spinCheckDeg = turned;
     spinCheckAt = now;
+  } else if (now - spinCheckAt >= SPIN_STUCK_MS) {
+    return abortSpinCal("robot not turning at full power");
   }
   const double left = SPIN_TURNS * 360 - turned;
   if (left <= 2) {
@@ -265,9 +272,21 @@ void spinCalTick() {
     driveByHand(0, 0);
     return;
   }
-  spinPower = std::min(spinPower + SPIN_SLEW, std::clamp(0.3 * left, SPIN_MIN_POWER, SPIN_MAX_POWER));
-  const int power = spinDir * static_cast<int>(std::lround(std::max(spinPower, SPIN_MIN_POWER)));
+  const uint32_t dt = now - spinLastAt;
+  if (dt >= 10) { // the IMU updates every 10 ms
+    spinRate = 0.5 * spinRate + 0.5 * (turned - spinLastTurned) * 1000.0 / dt; // light smoothing
+    spinLastTurned = turned;
+    spinLastAt = now;
+  }
+  const double target = SPIN_END_RATE + (SPIN_RATE - SPIN_END_RATE) * std::clamp(left / SPIN_EASE_DEG, 0.0, 1.0);
+  const double change = std::min(SPIN_GAIN * (target - spinRate), SPIN_SLEW);
+  spinPower = std::clamp(spinPower + change, 0.0, SPIN_MAX_POWER);
+  const int power = spinDir * static_cast<int>(std::lround(spinPower));
   driveByHand(power, -power);
+  if (now - spinShownAt >= 250) {
+    spinShownAt = now;
+    setStatus("power %.0f  %.0f deg/s  %.0f deg left", spinPower, spinRate, left);
+  }
 }
 
 } // namespace

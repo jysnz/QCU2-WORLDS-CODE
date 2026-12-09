@@ -21,6 +21,7 @@
 
 #include <VL53L0X.h>
 #include <Wire.h>
+#include <esp_task_wdt.h>
 
 // --- Settings ----------------------------------------------------------------
 constexpr int SENSOR_COUNT = 3;
@@ -46,6 +47,8 @@ constexpr uint32_t RETRY_MS = 1000;        // how often to retry sensors that ar
 constexpr uint32_t FRAME_MS = 40;          // send to the brain every this many ms
 constexpr uint32_t PRINT_MS = 200;         // print to the Serial Monitor every this many ms (5 lines / s)
 constexpr uint8_t DEFAULT_ADDR = 0x29;
+// The loop has not run for this long (stuck on I2C, crashed): the ESP32 reboots itself.
+constexpr uint32_t WATCHDOG_S = 3;
 
 // --- Filter settings ---------------------------------------------------------
 constexpr int MEDIAN_SIZE = 7;         // readings in the median (odd). Bigger = fewer spikes, more delay
@@ -386,6 +389,43 @@ void printReadings() {
   Serial.println();
 }
 
+// --- Commands from the brain ---------------------------------------------------------
+// The brain sends "RESET" over RS-485 when a sensor that was working stays lost mid-run (distance_diag.cpp,
+// watchEsp). Between frames DE/RE is low, so the ESP32 is listening.
+void checkBrainCommands() {
+  static char line[16];
+  static size_t n = 0;
+  while (Serial2.available()) {
+    const char c = (char)Serial2.read();
+    if (c == '\n' || c == '\r') {
+      line[n] = '\0';
+      n = 0;
+      if (strcmp(line, "RESET") == 0) {
+        Serial.println("# RESET from the brain: restarting the ESP32");
+        Serial.flush();
+        for (auto &s : sensors)  // power the sensors off too, so they start clean
+          if (s.pin >= 0) digitalWrite(s.pin, LOW);
+        delay(10);
+        ESP.restart();
+      }
+    } else if (n < sizeof(line) - 1) {
+      line[n++] = c;
+    } else {
+      n = 0;  // too long to be a command: noise
+    }
+  }
+}
+
+void startWatchdog() {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  const esp_task_wdt_config_t cfg = {WATCHDOG_S * 1000, 0, true};
+  if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
+#else
+  esp_task_wdt_init(WATCHDOG_S, true);
+#endif
+  esp_task_wdt_add(NULL);  // this (loop) task must check in, or the ESP32 reboots
+}
+
 void setup() {
   pinMode(RS485_DE_RE, OUTPUT);
   digitalWrite(RS485_DE_RE, LOW);
@@ -412,9 +452,12 @@ void setup() {
   xshutTest();
   startMissing(true);
   lastTryMs = millis();
+  startWatchdog();
 }
 
 void loop() {
+  esp_task_wdt_reset();
+  checkBrainCommands();
   uint32_t now = millis();
 
   bool missing = false;

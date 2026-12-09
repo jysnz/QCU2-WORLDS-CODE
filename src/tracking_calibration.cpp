@@ -30,7 +30,21 @@ bool validDiameter(double value) { return std::isfinite(value) && value >= 0.25 
 std::int32_t CalibratedRotation::get_position() const {
     mutex.take();
     const auto raw = rawPosition();
+    const std::uint32_t now = pros::millis();
     if (raw != PROS_ERR) {
+        if (primed) {
+            // Most the robot can roll since the last reading (never less than one 20 ms step), in
+            // sensor centidegrees. 250 in/s = the run log's "jump" limit (5 in / 20 ms).
+            constexpr double MAX_IN_PER_S = 250;
+            const double dt = std::max<std::uint32_t>(now - lastAt, 20) / 1000.0;
+            const double limit = MAX_IN_PER_S * dt / (PI * nominal) * 36000.0 * ratio;
+            if (std::abs(static_cast<double>(raw) - lastRaw) > limit) {
+                glitches++;
+                rawAnchor += raw - lastRaw; // skip the jump, keep counting real travel after it
+            }
+        }
+        primed = true;
+        lastAt = now;
         lastRaw = raw;
         const double position = scaledAnchor + (raw - rawAnchor) * diameter / nominal;
         lastPosition = static_cast<std::int32_t>(std::lround(std::clamp(
@@ -44,7 +58,12 @@ std::int32_t CalibratedRotation::get_position() const {
 std::int32_t CalibratedRotation::reset_position() const {
     mutex.take();
     const auto result = pros::Rotation::reset_position();
-    if (result != PROS_ERR) rawAnchor = scaledAnchor = lastRaw = lastPosition = 0;
+    if (result != PROS_ERR) {
+        rawAnchor = scaledAnchor = lastRaw = lastPosition = 0;
+        // A sensor that still reports its old position for a moment is then caught as a jump.
+        primed = true;
+        lastAt = pros::millis();
+    }
     mutex.give();
     return result;
 }
