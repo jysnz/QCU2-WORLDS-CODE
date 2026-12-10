@@ -34,6 +34,8 @@ void finalllllllllllllllll();
 void finallll_skills();
 void new_optimal();
 void skills_working();
+void new_skills();
+void auto_30sec_auto_red();
 void runAutonomous();
 void skills();
 void skillsV1();

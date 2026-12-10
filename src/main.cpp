@@ -188,6 +188,7 @@ void autonomous() {
     trackingCalibrationClose();
     homeLift();
     runlog::begin("autonomous"); // recorded; sent to the laptop afterwards (tools/run_reports/)
+    distanceLogWatchdog();       // the ESP32 is reset by itself if a sensor is lost mid-run: say what it watches
     runAutonomous();
     runlog::end("DONE");
 }

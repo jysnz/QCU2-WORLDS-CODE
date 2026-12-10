@@ -191,6 +191,8 @@ const std::uint32_t LOST_MS = 1500;
 const std::uint32_t RESET_COOLDOWN_MS = 4000; // the ESP32 needs about this long to boot and start its sensors
 const int RESET_SENDS = 3;                 // a line sent while the ESP32 is transmitting is lost: send it a few times
 std::atomic<bool> diagPageOpen{false};
+std::atomic<int> watchedMask{0};         // bit i: sensor i is watched (seen working since the last reset)
+std::atomic<std::uint32_t> espResets{0}; // RESETs the watchdog sent since the program started
 
 struct Watchdog {
     bool seenWorking[SLOTS] = {};  // gave a reading (or "no target") since the last reset
@@ -239,8 +241,12 @@ void watchEsp(Watchdog &w, const Link &L, std::uint32_t nowMs) {
     if (L.frames != w.lastFrames) { // a new frame: note which sensors work
         w.lastFrames = L.frames;
         w.linkSeen = true;
-        for (int i = 0; i < N; i++)
+        int mask = 0;
+        for (int i = 0; i < N; i++) {
             if (L.filtered[i] != VALUE_SENSOR_ERROR) w.seenWorking[i] = true;
+            if (w.seenWorking[i]) mask |= 1 << i;
+        }
+        watchedMask = mask;
     }
     if (w.lastResetMs && nowMs - w.lastResetMs < RESET_COOLDOWN_MS) return; // still booting
     const bool enabled = !pros::competition::is_disabled();
@@ -260,6 +266,8 @@ void watchEsp(Watchdog &w, const Link &L, std::uint32_t nowMs) {
     runlog::event("distance: %s lost for %d ms, resetting the ESP32",
                   lostSensor == SLOTS ? "the ESP32 link" : DISTANCE_SENSOR_NAMES[lostSensor], int(nowMs - w.lostSince));
     sendEspReset();
+    espResets++;
+    watchedMask = 0;
     w = Watchdog{};
     w.lastResetMs = pros::millis();
     w.lastFrames = L.frames;
@@ -367,6 +375,7 @@ bool inRect(const Rect &r, int x, int y) { return x >= r.x0 && x <= r.x1 && y >=
 
 Canvas frame;
 const Rect kBack = {396, 14, 468, 40};
+const Rect kTestReset = {286, 14, 388, 40}; // sends RESET to the ESP32 and checks that it restarts
 const Rect kCounters = {196, 57, 339, 81}; // the link numbers; a tap resets them
 const Rect kClaw = {345, 57, 466, 81};     // claw state; a tap toggles the claw by hand
 const int kCardY0 = 88, kCardY1 = 170;
@@ -529,6 +538,8 @@ void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note
     frame.text(FONT_SMALL, 20, 31, crumb, 0x1A1A1A);
     frame.fillRoundRect(kBack.x0, kBack.y0, kBack.x1, kBack.y1, 6, BG);
     frame.text(FONT_SMALL, kBack.x0 + 12, kBack.y0 + 7, "< BACK", 0xCCCCCC);
+    frame.fillRoundRect(kTestReset.x0, kTestReset.y0, kTestReset.x1, kTestReset.y1, 6, BG);
+    frame.text(FONT_SMALL, kTestReset.x0 + 10, kTestReset.y0 + 7, "TEST RESET", ORANGE);
 
     if (typed) {
         drawPad(sel, typed);
@@ -569,7 +580,7 @@ void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note
     // footer: a note about the last action, or what the current status means
     frame.fillRect(0, 218, Canvas::W, Canvas::H, FOOTER_BG);
     frame.text(FONT_SMALL, 10, 223, note[0] ? note : hint,
-               note[0] ? GREEN : typed ? 0xCCCCCC : warn ? ORANGE : (st == State::OK ? GRAY : stateColor(st)));
+               note[0] ? (std::strncmp(note, "FAIL", 4) == 0 ? RED : GREEN) : typed ? 0xCCCCCC : warn ? ORANGE : (st == State::OK ? GRAY : stateColor(st)));
     frame.present();
 
     // The laptop window draws this page from one line:
@@ -605,6 +616,20 @@ void draw(const Link &L, std::uint32_t nowMs, int sel, int ref, const char *note
 } // namespace
 
 // ─── Public API ──────────────────────────────────────────────────────────────
+void distanceLogWatchdog() {
+    distanceStartReader();
+    const int mask = watchedMask.load();
+    char names[40] = "";
+    size_t n = 0;
+    for (int i = 0; i < N && n < sizeof(names); i++)
+        if (mask & (1 << i)) n += std::snprintf(names + n, sizeof(names) - n, " %s", DISTANCE_SENSOR_NAMES[i]);
+    if (mask)
+        runlog::event("distance watchdog on: watching%s (lost %d ms -> RESET the ESP32); %lu resets so far", names,
+                      int(LOST_MS), (unsigned long)espResets.load());
+    else
+        runlog::event("distance watchdog on, but no sensor has read yet: nothing to watch (ESP32 link down?)");
+}
+
 void distanceStartReader() {
     if (readerStarted) return;
     readerStarted = true;
@@ -706,6 +731,14 @@ void distanceDiagControl() {
     std::uint32_t noteUntilMs = 0, lastDrawMs = 0;
     bool wasTouched = true; // a touch already down when the page opens is not a tap
     ClawAutoGrab autoClaw;
+    // TEST RESET: the brain sends RESET exactly as the watchdog does mid-run, then watches the frames. The ESP32
+    // sends ~25 frames a second, so a gap means it restarted, and frames coming back mean it booted again.
+    enum class ResetTest { Idle, WaitGap, WaitBack };
+    ResetTest resetTest = ResetTest::Idle;
+    std::uint32_t resetSentMs = 0, gapFromMs = 0;
+    constexpr std::uint32_t TEST_GAP_MS = 300;     // no frames this long = it went down
+    constexpr std::uint32_t TEST_NO_GAP_MS = 1500; // still sending this long after RESET = it did not restart
+    constexpr std::uint32_t TEST_BACK_MS = 6000;   // not back this long after RESET = it did not boot again
 
     while (true) {
         if (driverMenuLeaveRequested()) return; // top-right corner held, or LEAVE from the laptop
@@ -780,6 +813,21 @@ void distanceDiagControl() {
                               DISTANCE_DEFAULT_OFFSETS_MM[sel], savedText(saved));
                 noteUntilMs = now + 3000;
             }
+            if (inRect(kTestReset, tx, ty)) {
+                if (resetTest != ResetTest::Idle) {
+                    std::snprintf(note, sizeof(note), "Reset test already running...");
+                } else if (L.frames == 0 || now - L.lastFrameMs > TEST_GAP_MS) {
+                    std::snprintf(note, sizeof(note), "FAIL: no frames from the ESP32 to start with");
+                    noteUntilMs = now + 6000;
+                } else {
+                    sendEspReset();
+                    resetSentMs = pros::millis();
+                    resetTest = ResetTest::WaitGap;
+                    printf("DISTANCE TEST: RESET sent to the ESP32\n");
+                    std::snprintf(note, sizeof(note), "RESET sent: waiting for the ESP32 to restart...");
+                    noteUntilMs = now + TEST_BACK_MS + 2000;
+                }
+            }
             if (inRect(kCounters, tx, ty)) {
                 mtx.take();
                 link.frames = link.badLines = link.bytes = 0;
@@ -798,6 +846,34 @@ void distanceDiagControl() {
             std::snprintf(note, sizeof(note), "In the claw (0-%d mm): claw OFF (grab)", ClawAutoGrab::MAX_MM);
             noteUntilMs = now + 3000;
             controller.rumble(".");
+        }
+        if (resetTest != ResetTest::Idle) {
+            const Link L = snapshot();
+            const std::uint32_t t2 = pros::millis();
+            const char *result = nullptr;
+            char buf[64];
+            if (resetTest == ResetTest::WaitGap) {
+                if (t2 - L.lastFrameMs >= TEST_GAP_MS) {
+                    resetTest = ResetTest::WaitBack; // it went quiet: the ESP32 got RESET and is restarting
+                    gapFromMs = L.lastFrameMs;
+                    std::snprintf(note, sizeof(note), "ESP32 went quiet (restarting): waiting for it...");
+                } else if (t2 - resetSentMs > TEST_NO_GAP_MS) {
+                    result = "FAIL: no restart. Flash the latest VL53L0X_Single.ino";
+                }
+            } else if (L.lastFrameMs > gapFromMs) {
+                std::snprintf(buf, sizeof(buf), "PASS: ESP32 restarted, frames back after %d ms",
+                              int(L.lastFrameMs - resetSentMs));
+                result = buf;
+            } else if (t2 - resetSentMs > TEST_BACK_MS) {
+                result = "FAIL: ESP32 went down but is not back (power?)";
+            }
+            if (result) {
+                std::snprintf(note, sizeof(note), "%s", result);
+                printf("DISTANCE TEST: %s\n", result);
+                noteUntilMs = t2 + 8000;
+                resetTest = ResetTest::Idle;
+                controller.rumble(result[0] == 'P' ? "." : "---");
+            }
         }
         if (note[0] && now >= noteUntilMs) note[0] = '\0';
 

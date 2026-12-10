@@ -1,0 +1,320 @@
+RUN REPORT  #2  plan  DONE  21.93 s  (506 samples every 20 ms)
+WARNING: the link dropped data: 506/507 samples, 212/212 events arrived.
+start pose (-32.2, -58.9) 340.1 deg   end pose (-49.1, -32.8) 380.0 deg
+
+SENSOR CHECK (the IMU and both rotation sensors against the drive motors, every 20 ms of the run)
+  IMU                                          ok
+  forward wheel (vertical rotation sensor)     LOOKS WRONG, see below
+  sideways wheel (horizontal rotation sensor)  LOOKS WRONG, see below
+  drive motors over the run: left 360 in, right 380 in (get_position: left -3.0, right -3375.0; encoder units 1 / 2; gearing 1 / 1)
+  IMU drift correction: +0.000 deg/s at the start, +0.000 at the end; it took +0.00 deg off the heading during this run
+  turning: IMU +39.9 deg in total, drive wheels +97.1 (on clean turns on the spot the IMU = 70% of the wheels: this robot's wheel scrub)
+  driving: forward tracking wheel 198.6 in, drive motors 263.4 in; most the robot tipped 4.3 deg
+  per step:   turn IMU / wheels (deg)   forward wheel / motors (in)   slid sideways (in)   tilt (deg)
+   step 0 moveToPoint          -4.8 /   +3.4       +29.3 /  +39.2      -0.8      3.7
+   step 3 moveToPoint         -20.6 /  -29.0        -9.9 /  -14.1      -1.5      3.4
+   step 5 goToPin            +116.2 / +158.8       +13.4 /  +15.8      +7.6      3.2   <-- sideways
+   step 6 turnToPoint        -120.7 / -165.5        -5.3 /   -5.3      -7.6      3.5   <-- sideways
+   step 8 moveToPoint         -22.1 /   -4.1       +14.1 /  +26.6      -1.8      3.1   <-- forward
+   step 10 liftToLevel         +0.1 /   +5.0        +0.0 /   -1.5      +0.0      1.4
+   step 13 moveToPoint        +37.0 /  +54.3        -9.9 /  -11.3      +2.2      1.4
+   step 15 turnToHeading      -99.0 / -150.5        -3.4 /   -4.4      -6.2      2.7   <-- sideways
+   step 17 goToPin             -7.1 /   +4.8       +18.3 /  +20.9      -0.6      3.7
+   step 18 turnToPoint       +128.0 / +188.4        -0.0 /   +0.1      +8.8      1.5   <-- sideways
+   step 20 moveToPoint         +4.2 /   +1.1       +13.8 /  +20.3      -0.1      4.3
+   step 23 odomReset           -0.1 /   -0.0        -0.1 /   -1.1      -0.0      0.9
+   step 25 moveToPoint        +19.9 /  +21.9       -27.3 /  -34.7      +1.8      4.1
+   step 28 turnToHeading     -100.7 / -152.1        -1.4 /   -0.3      -7.1      3.3   <-- sideways
+   step 30 moveToPoint        -47.4 /  -59.6       +12.9 /  +16.0      -3.8      3.2   <-- sideways
+   step 34 moveToPoint        -12.9 /  -22.8       -16.9 /  -19.0      -0.8      2.9
+   step 37 turnToHeading     +150.2 / +213.6        +1.9 /   +0.9      +9.9      1.3   <-- sideways
+   step 39 moveToPoint        +21.2 /  +30.2       +20.3 /  +30.9      +1.5      4.2
+  LOOKS WRONG:
+   - step 5 goToPin: odometry took 7.6 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+   - step 6 turnToPoint: odometry took 7.6 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+   - step 8 moveToPoint: the drive motors rolled +26.6 in but the forward tracking wheel only read +14.1 in -- the wheel is lifting / slipping, or the drive wheels were spinning.
+   - step 15 turnToHeading: odometry took 6.2 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+   - step 18 turnToPoint: odometry took 8.8 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+   - step 28 turnToHeading: odometry took 7.1 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+   - step 30 moveToPoint: odometry took 3.8 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+   - step 37 turnToHeading: odometry took 9.9 in of sideways travel from the sideways tracking wheel. A tank drive cannot do that on its own: the robot slid, or the wheel bounced.
+
+STEPS (end error = robot vs the simulator when the next step began)
+    0 moveToPoint       0.00 s + 1.57 s   end error  1.1 in   +0.3 deg
+    1 waitUntilDone     1.57 s + 0.00 s
+    2 claw              1.57 s + 0.00 s
+    3 moveToPoint       1.57 s + 0.80 s   end error  0.6 in  +14.7 deg
+    4 waitUntilDone     2.37 s + 0.00 s
+    5 goToPin           2.37 s + 2.49 s   end error  5.2 in  +35.6 deg
+    6 turnToPoint       4.86 s + 0.88 s   end error  4.6 in   -4.4 deg
+    7 waitUntilDone     5.74 s + 0.00 s
+    8 moveToPoint       5.74 s + 1.61 s   end error  3.1 in   -0.8 deg
+    9 waitUntilDone     7.35 s + 0.00 s
+   10 liftToLevel       7.35 s + 0.38 s
+   11 homeLift          7.73 s + 0.00 s
+   12 odomReset         7.73 s + 0.01 s
+   13 moveToPoint       7.74 s + 0.98 s   end error  4.5 in  -21.1 deg
+   14 waitUntilDone     8.72 s + 0.00 s
+   15 turnToHeading     8.72 s + 1.41 s   end error 11.8 in   +0.9 deg
+   16 waitUntilDone    10.13 s + 0.00 s
+   17 goToPin          10.13 s + 1.14 s   end error  1.5 in   -8.5 deg
+   18 turnToPoint      11.27 s + 1.36 s   end error  7.6 in  +28.7 deg
+   19 waitUntilDone    12.63 s + 0.00 s
+   20 moveToPoint      12.63 s + 1.23 s   end error  0.8 in  +14.2 deg
+   21 waitUntilDone    13.87 s + 0.00 s
+   22 liftToLevel      13.87 s + 0.00 s
+   23 odomReset        13.87 s + 0.39 s
+   24 homeLift         14.26 s + 0.00 s
+   25 moveToPoint      14.26 s + 1.32 s   end error  0.9 in   -5.3 deg
+   26 waitUntilDone    15.58 s + 0.00 s
+   27 odomReset        15.58 s + 0.01 s
+   28 turnToHeading    15.59 s + 1.32 s   end error  8.2 in   +0.2 deg
+   29 waitUntilDone    16.91 s + 0.00 s
+   30 moveToPoint      16.91 s + 1.20 s   end error  1.7 in  -46.8 deg
+   31 waitUntilDone    18.11 s + 0.00 s
+   32 claw             18.11 s + 0.00 s
+   33 liftToLevel      18.11 s + 0.00 s
+   34 moveToPoint      18.11 s + 0.95 s   end error  0.2 in  +16.9 deg
+   35 waitUntilDone    19.06 s + 0.00 s
+   36 odomReset        19.06 s + 0.01 s
+   37 turnToHeading    19.07 s + 1.43 s   end error 10.5 in   -0.9 deg
+   38 waitUntilDone    20.50 s + 0.00 s
+   39 moveToPoint      20.50 s + 1.41 s   end error  1.5 in  +21.1 deg
+   40 waitUntilDone    21.91 s + 0.03 s
+
+GO TO PIN 1: pin (-24, -24), claw reach 9.5 in, drove 19 in from (-35.6, -38.5) in 2.41 s
+  straightness: max 5.8 in off the line (at 8 in along), final +4.7 in (+ = left)
+  heading vs the pin (deg, + = pointing right of it): start -84.1, 20 in out -84.1, 10 in out -84.1, 4 in out -11.2; steering reversals 1
+  IR sensor: first saw the pin at 0.81 s, 1 on/off edges; claw watch did NOT fire
+  claw tip at first sensor : pin is +10.8 in ahead, +5.5 in right of the tip (12.1 in away)
+  claw tip at stop         : pin is -0.4 in ahead, -0.2 in right of the tip (0.5 in away)
+  LOOKS WRONG:
+   - Not straight: it got 5.8 in off the straight line to the pin, 8 in into a 19 in drive.
+   - With 10 in to go the robot was pointing 84.1 deg left of the pin.
+   - It started the drive 84.1 deg off the pin (the turn before it did not finish square).
+  trace (ms, x, y, heading, flags 1=IR 8=moving):
+   (9,-35.65,-38.5,314.7,42) (109,-35.64,-38.66,317.2,42) (209,-35.86,-38.79,326.7,42) (309,-36.57,-38.78,340.8,42) (409,-37.76,-38.56,358.9,42) (509,-39.02,-37.95,379.9,42) (609,-40.06,-37.24,394.3,42) (709,-40.47,-37.07,395.2,42) (809,-40.48,-37.05,396.4,43) (909,-40.43,-37.03,396.8,42) (1009,-40.44,-37.02,396.9,42) (1109,-40.44,-37.02,396.9,42) (1209,-40.44,-37.02,396.9,42) (1309,-40.44,-37.02,396.9,34) (1409,-40.39,-36.89,397.9,34) (1509,-39.97,-36.38,398.1,34) (1609,-39.14,-35.34,398.4,34) (1709,-38.16,-34.04,400.0,34) (1809,-37.04,-32.6,402.3,34) (1909,-35.93,-31.11,406.1,34) (2009,-35.57,-29.8,416.0,34) (2109,-35.04,-28.58,424.4,34) (2209,-34.27,-27.82,430.2,34) (2309,-33.5,-27.48,431.1,34) (2409,-32.52,-27.16,431.0,34)
+
+GO TO PIN 2: pin (-48, -48), claw reach 9.5 in, drove 28 in from (-27.9, -28.0) in 1.06 s
+  straightness: max 0.8 in off the line (at 18 in along), final -0.8 in (+ = left)
+  heading vs the pin (deg, + = pointing right of it): start +0.9, 20 in out +0.9, 10 in out +1.8, 4 in out +2.0; steering reversals 0
+  IR sensor: never saw it, 0 on/off edges; claw watch did NOT fire
+  claw tip at stop         : pin is +0.7 in ahead, +0.1 in right of the tip (0.7 in away)
+  LOOKS WRONG:
+   - The IR sensor never saw a pin during the approach; the claws closed on arrival, wherever the robot stopped.
+  trace (ms, x, y, heading, flags 1=IR 8=moving):
+   (6,-27.86,-27.97,226.1,42) (106,-27.86,-27.97,226.0,42) (206,-27.89,-28.0,226.0,34) (306,-28.43,-28.5,226.9,34) (406,-29.69,-29.68,226.7,34) (506,-31.49,-31.43,226.4,34) (606,-33.17,-33.01,226.3,34) (706,-35.34,-35.08,226.4,34) (806,-37.57,-37.23,226.0,34) (906,-39.72,-39.29,225.7,34) (1006,-41.19,-40.4,222.1,34)
+
+EVENTS
+    0.00 s  step   0  step 0 begin                                 (-32.2, -58.9) 340.1 deg
+    0.10 s  step   0  L 4.2V 1.7A 3:47 4:32 5:26 6:32 7:16         (-32.3, -58.7) 340.1 deg
+    0.10 s  step   0  R 6.5V 1.9A 8:6 9:41 10:x 11:44 12:7         (-32.3, -58.7) 340.1 deg
+    0.40 s  step   0  L 5.8V 0.6A 3:93 4:96 5:94 6:94 7:91         (-34.1, -53.2) 338.8 deg
+    0.40 s  step   0  R 9.0V 2.2A 8:102 9:97 10:x 11:95 12:93      (-34.1, -53.2) 338.8 deg
+    0.70 s  step   0  L 5.4V 0.4A 3:93 4:93 5:97 6:93 7:97         (-37.3, -45.0) 336.4 deg
+    0.70 s  step   0  R 7.5V 1.3A 8:101 9:115 10:x 11:125 12:140   (-37.3, -45.0) 336.4 deg
+    1.00 s  step   0  L 8.0V 0.6A 3:132 4:156 5:142 6:133 7:133    (-41.1, -36.3) 330.6 deg
+    1.00 s  step   0  R 6.4V 1.5A 8:91 9:113 10:x 11:89 12:42      (-41.1, -36.3) 330.6 deg
+    1.30 s  step   0  L 5.3V 1.6A 3:39 4:40 5:35 6:17 7:41         (-43.4, -32.4) 332.1 deg
+    1.30 s  step   0  R 5.2V 1.9A 8:30 9:9 10:x 11:33 12:7         (-43.4, -32.4) 332.1 deg
+    1.57 s  step   1  step 1 begin                                 (-43.5, -31.9) 335.3 deg
+    1.57 s  step   2  step 2 begin                                 (-43.5, -31.9) 335.3 deg
+    1.57 s  step   3  step 3 begin                                 (-43.5, -31.9) 335.3 deg
+    1.60 s  step   3  L -5.7V 1.4A 3:-91 4:-87 5:-101 6:-92 7:-74  (-43.5, -31.9) 335.3 deg
+    1.60 s  step   3  R 2.5V 1.7A 8:-28 9:-18 10:x 11:-22 12:-26   (-43.5, -31.9) 335.3 deg
+    1.90 s  step   3  L -4.9V 1.8A 3:-30 4:-40 5:-47 6:-41 7:-35   (-41.7, -33.3) 322.4 deg
+    1.90 s  step   3  R -5.3V 0.5A 8:-86 9:-69 10:x 11:-92 12:-96  (-41.7, -33.3) 322.4 deg
+    2.20 s  step   3  L -0.3V 1.3A 3:-4 4:0 5:3 6:25 7:17          (-36.7, -37.5) 313.7 deg
+    2.20 s  step   3  R -0.9V 1.2A 8:-14 9:-19 10:x 11:18 12:37    (-36.7, -37.5) 313.7 deg
+    2.37 s  step   4  step 4 begin                                 (-35.6, -38.5) 314.7 deg
+    2.37 s  step   5  step 5 begin                                 (-35.6, -38.5) 314.7 deg
+    2.37 s  step   5  pin target x=-24.0 y=-24.0 reach=9.50        (-35.6, -38.5) 314.7 deg
+    2.50 s  step   5  L 5.6V 2.7A 3:37 4:7 5:6 6:22 7:21           (-35.6, -38.7) 318.8 deg
+    2.50 s  step   5  R -6.8V 2.1A 8:-56 9:-53 10:x 11:-33 12:-41  (-35.6, -38.7) 318.8 deg
+    2.80 s  step   5  L 8.1V 2.1A 3:80 4:85 5:80 6:77 7:86         (-38.0, -38.5) 363.0 deg
+    2.80 s  step   5  R -7.6V 2.1A 8:-67 9:-65 10:x 11:-74 12:-64  (-38.0, -38.5) 363.0 deg
+    3.10 s  step   5  L 4.4V 0.5A 3:86 4:88 5:91 6:82 7:85         (-40.5, -37.0) 395.0 deg
+    3.10 s  step   5  R -4.4V 0.4A 8:-92 9:-86 10:x 11:-88 12:-91  (-40.5, -37.0) 395.0 deg
+    3.40 s  step   5  L 1.6V 0.7A 3:14 4:3 5:7 6:0 7:9             (-40.4, -37.0) 396.9 deg
+    3.40 s  step   5  R -1.6V 0.7A 8:0 9:0 10:x 11:-9 12:0         (-40.4, -37.0) 396.9 deg
+    3.64 s  step   5  pin turn ended 1.8 deg off the pin           (-40.4, -37.0) 396.9 deg
+    3.70 s  step   5  L 4.7V 1.2A 3:24 4:25 5:56 6:47 7:31         (-40.5, -37.0) 397.0 deg
+    3.70 s  step   5  R -1.6V 0.6A 8:-11 9:-18 10:x 11:-6 12:-21   (-40.5, -37.0) 397.0 deg
+    4.00 s  step   5  L 5.7V 2.9A 3:86 4:69 5:74 6:77 7:53         (-38.9, -35.1) 398.5 deg
+    4.00 s  step   5  R 2.3V 0.6A 8:32 9:38 10:x 11:37 12:39       (-38.9, -35.1) 398.5 deg
+    4.20 s  step   5  pin steering 14.3 deg back onto the pin  5.8 in out (-36.8, -32.3) 402.8 deg
+    4.30 s  step   5  L 6.2V 1.2A 3:74 4:84 5:67 6:100 7:81        (-35.8, -30.9) 407.6 deg
+    4.30 s  step   5  R -0.7V 0.5A 8:17 9:12 10:x 11:14 12:17      (-35.8, -30.9) 407.6 deg
+    4.43 s  step   5  pin slowing down: sensor reads 91 mm         (-35.4, -29.2) 420.4 deg
+    4.60 s  step   5  L 2.5V 0.4A 3:38 4:36 5:40 6:39 7:38         (-34.1, -27.7) 430.8 deg
+    4.60 s  step   5  R 3.4V 0.6A 8:43 9:32 10:x 11:38 12:43       (-34.1, -27.7) 430.8 deg
+    4.78 s  step   5  pin drive ended seen=0 0.4 in from the stop  -1.3 deg o (-32.5, -27.2) 431.0 deg
+    4.78 s  step   5  pin claws closed                             (-32.5, -27.2) 431.0 deg
+    4.86 s  step   6  step 6 begin                                 (-31.9, -27.0) 430.8 deg
+    4.90 s  step   6  L -6.6V 0.8A 3:-77 4:-86 5:-88 6:-87 7:-71   (-31.8, -26.9) 430.8 deg
+    4.90 s  step   6  R 6.8V 0.7A 8:118 9:107 10:x 11:85 12:101    (-31.8, -26.9) 430.8 deg
+    5.20 s  step   6  L -7.4V 2.2A 3:-62 4:-64 5:-63 6:-66 7:-66   (-31.4, -29.1) 401.2 deg
+    5.20 s  step   6  R 6.4V 2.1A 8:35 9:33 10:x 11:28 12:31       (-31.4, -29.1) 401.2 deg
+    5.50 s  step   6  L -8.0V 1.9A 3:-87 4:-87 5:-86 6:-87 7:-88   (-29.1, -32.5) 351.3 deg
+    5.50 s  step   6  R 6.6V 2.2A 8:40 9:43 10:x 11:40 12:37       (-29.1, -32.5) 351.3 deg
+    5.74 s  step   7  step 7 begin                                 (-25.8, -33.6) 310.1 deg
+    5.74 s  step   8  step 8 begin                                 (-25.8, -33.6) 310.1 deg
+    5.80 s  step   8  L -1.0V 0.3A 3:-35 4:-33 5:-43 6:-27 7:-33   (-25.4, -33.6) 307.8 deg
+    5.80 s  step   8  R 8.5V 3.0A 8:115 9:145 10:x 11:138 12:151   (-25.4, -33.6) 307.8 deg
+    6.10 s  step   8  L 1.6V 0.2A 3:27 4:26 5:28 6:26 7:28         (-27.1, -32.2) 303.5 deg
+    6.10 s  step   8  R 7.7V 2.1A 8:53 9:60 10:x 11:54 12:68       (-27.1, -32.2) 303.5 deg
+    6.40 s  step   8  L 3.5V 0.2A 3:56 4:56 5:68 6:57 7:58         (-31.5, -29.0) 294.3 deg
+    6.40 s  step   8  R 8.3V 2.2A 8:84 9:80 10:x 11:74 12:81       (-31.5, -29.0) 294.3 deg
+    6.70 s  step   8  L 0.8V 0.9A 3:31 4:45 5:30 6:42 7:38         (-37.5, -26.1) 287.0 deg
+    6.70 s  step   8  R 1.7V 1.3A 8:-13 9:0 10:x 11:32 12:26       (-37.5, -26.1) 287.0 deg
+    7.00 s  step   8  L 4.9V 2.2A 3:4 4:16 5:27 6:33 7:13          (-37.5, -26.2) 287.8 deg
+    7.00 s  step   8  R 3.8V 2.3A 8:49 9:6 10:x 11:38 12:38        (-37.5, -26.2) 287.8 deg
+    7.30 s  step   8  L 7.9V 2.1A 3:64 4:70 5:76 6:73 7:81         (-37.6, -26.2) 288.0 deg
+    7.30 s  step   8  R 4.9V 2.1A 8:25 9:3 10:x 11:7 12:22         (-37.6, -26.2) 288.0 deg
+    7.35 s  step   9  step 9 begin                                 (-37.6, -26.2) 288.0 deg
+    7.35 s  step  10  step 10 begin                                (-37.6, -26.2) 288.0 deg
+    7.60 s  step  10  L 0.0V 0.0A 3:-25 4:-11 5:2 6:0 7:0          (-37.6, -26.2) 288.1 deg
+    7.60 s  step  10  R 0.0V 0.0A 8:7 9:0 10:x 11:0 12:7           (-37.6, -26.2) 288.1 deg
+    7.73 s  step  10  drop Level2: lift 713 -> 340 deg (drop at 339) in 380 m (-37.6, -26.2) 288.1 deg
+    7.73 s  step  11  step 11 begin                                (-37.6, -26.2) 288.1 deg
+    7.73 s  step  12  step 12 begin                                (-37.6, -26.2) 288.1 deg
+    7.74 s  step  12  odomReset: BACK skipped  beam 18.1 deg off square to th (-37.6, -26.2) 288.1 deg
+    7.74 s  step  12  odomReset: LEFT skipped  beam 18.1 deg off square to th (-37.6, -26.2) 288.1 deg
+    7.74 s  step  12  odomReset: (-37.6  -26.2) -> (-37.6  -26.2)  left alone (-37.6, -26.2) 288.1 deg
+    7.74 s  step  13  step 13 begin                                (-37.6, -26.2) 288.1 deg
+    7.90 s  step  13  L -0.4V 0.0A 3:-16 4:-11 5:-15 6:-9 7:-6     (-37.4, -26.3) 290.1 deg
+    7.90 s  step  13  R -6.0V 2.4A 8:-21 9:-18 10:x 11:-42 12:-11  (-37.4, -26.3) 290.1 deg
+    8.20 s  step  13  L 0.1V 0.1A 3:-7 4:-9 5:-17 6:-16 7:-17      (-35.3, -28.2) 303.6 deg
+    8.20 s  step  13  R -7.9V 2.1A 8:-61 9:-58 10:x 11:-67 12:-65  (-35.3, -28.2) 303.6 deg
+    8.50 s  step  13  L -1.1V 1.4A 3:-34 4:-29 5:-45 6:-35 7:-20   (-33.7, -32.0) 324.5 deg
+    8.50 s  step  13  R -0.7V 1.3A 8:-46 9:-56 10:x 11:-50 12:-42  (-33.7, -32.0) 324.5 deg
+    8.72 s  step  14  step 14 begin                                (-32.1, -34.4) 325.0 deg
+    8.72 s  step  15  step 15 begin                                (-32.1, -34.4) 325.0 deg
+    8.80 s  step  15  L -9.0V 1.4A 3:-56 4:-117 5:-70 6:-158 7:-61 (-32.2, -34.2) 324.0 deg
+    8.80 s  step  15  R 5.6V 2.4A 8:41 9:12 10:x 11:28 12:35       (-32.2, -34.2) 324.0 deg
+    9.10 s  step  15  L -7.9V 2.1A 3:-78 4:-76 5:-76 6:-77 7:-77   (-30.3, -32.5) 285.4 deg
+    9.10 s  step  15  R 7.2V 2.1A 8:53 9:49 10:x 11:53 12:55       (-30.3, -32.5) 285.4 deg
+    9.40 s  step  15  L 1.5V 0.4A 3:-5 4:5 5:-5 6:0 7:5            (-27.8, -28.7) 233.9 deg
+    9.40 s  step  15  R -1.5V 0.4A 8:-16 9:-3 10:x 11:-6 12:-26    (-27.8, -28.7) 233.9 deg
+    9.70 s  step  15  L 0.0V 0.1A 3:5 4:8 5:10 6:13 7:14           (-27.9, -28.0) 226.1 deg
+    9.70 s  step  15  R 0.1V 0.0A 8:-6 9:-4 10:x 11:-7 12:-6       (-27.9, -28.0) 226.1 deg
+   10.00 s  step  15  L -1.2V 0.7A 3:0 4:0 5:0 6:0 7:0             (-27.9, -28.0) 226.1 deg
+   10.00 s  step  15  R 1.2V 0.5A 8:0 9:3 10:x 11:0 12:0           (-27.9, -28.0) 226.1 deg
+   10.13 s  step  16  step 16 begin                                (-27.9, -28.0) 226.1 deg
+   10.13 s  step  17  step 17 begin                                (-27.9, -28.0) 226.1 deg
+   10.13 s  step  17  pin target x=-48.0 y=-48.0 reach=9.50        (-27.9, -28.0) 226.1 deg
+   10.30 s  step  17  L 2.1V 0.3A 3:21 4:24 5:25 6:25 7:28         (-27.9, -28.0) 226.0 deg
+   10.30 s  step  17  R 2.5V 0.4A 8:0 9:0 10:x 11:0 12:0           (-27.9, -28.0) 226.0 deg
+   10.60 s  step  17  L 7.4V 1.4A 3:82 4:110 5:90 6:85 7:99        (-30.7, -30.7) 226.6 deg
+   10.60 s  step  17  R 8.4V 2.1A 8:81 9:80 10:x 11:76 12:83       (-30.7, -30.7) 226.6 deg
+   10.90 s  step  17  L 4.4V 0.3A 3:89 4:79 5:78 6:80 7:83         (-36.7, -36.4) 226.2 deg
+   10.90 s  step  17  R 5.8V 0.7A 8:86 9:88 10:x 11:91 12:89       (-36.7, -36.4) 226.2 deg
+   11.09 s  step  17  pin correcting 1.0 in before closing         (-40.8, -40.3) 224.6 deg
+   11.19 s  step  17  pin drive ended seen=0 0.7 in from the stop  0.5 deg of (-41.4, -40.3) 220.1 deg
+   11.19 s  step  17  pin claws closed                             (-41.4, -40.3) 220.1 deg
+   11.20 s  step  17  L -1.1V 0.7A 3:-4 4:3 5:3 6:17 7:14          (-41.4, -40.2) 219.7 deg
+   11.20 s  step  17  R -1.2V 0.6A 8:13 9:29 10:x 11:-4 12:17      (-41.4, -40.2) 219.7 deg
+   11.27 s  step  18  step 18 begin                                (-41.4, -40.1) 219.0 deg
+   11.50 s  step  18  L 7.5V 2.2A 3:65 4:64 5:63 6:58 7:50         (-40.7, -40.5) 234.9 deg
+   11.50 s  step  18  R -6.8V 2.2A 8:-49 9:-48 10:x 11:-35 12:-38  (-40.7, -40.5) 234.9 deg
+   11.80 s  step  18  L 7.8V 2.2A 3:70 4:73 5:75 6:74 7:77         (-41.6, -44.1) 290.6 deg
+   11.80 s  step  18  R -7.6V 2.2A 8:-71 9:-73 10:x 11:-66 12:-67  (-41.6, -44.1) 290.6 deg
+   12.10 s  step  18  L -0.1V 0.6A 3:-2 4:-6 5:-5 6:-8 7:-2        (-44.9, -46.6) 344.7 deg
+   12.10 s  step  18  R 0.2V 0.5A 8:2 9:3 10:x 11:3 12:2           (-44.9, -46.6) 344.7 deg
+   12.40 s  step  18  L 1.6V 0.8A 3:9 4:3 5:8 6:5 7:2              (-45.0, -46.9) 347.0 deg
+   12.40 s  step  18  R -1.6V 0.7A 8:-19 9:-5 10:x 11:-12 12:-9    (-45.0, -46.9) 347.0 deg
+   12.63 s  step  19  step 19 begin                                (-45.0, -46.9) 347.0 deg
+   12.63 s  step  20  step 20 begin                                (-45.0, -46.9) 347.0 deg
+   12.70 s  step  20  L 6.4V 1.8A 3:13 4:15 5:27 6:45 7:37         (-45.0, -46.9) 347.5 deg
+   12.70 s  step  20  R -0.7V 1.1A 8:-5 9:-24 10:x 11:-5 12:-25    (-45.0, -46.9) 347.5 deg
+   13.00 s  step  20  L 5.5V 1.9A 3:92 4:77 5:71 6:103 7:94        (-45.7, -44.0) 359.2 deg
+   13.00 s  step  20  R 5.5V 1.2A 8:51 9:81 10:x 11:33 12:52       (-45.7, -44.0) 359.2 deg
+   13.30 s  step  20  L 1.3V 1.0A 3:72 4:63 5:67 6:65 7:71         (-45.5, -36.1) 363.0 deg
+   13.30 s  step  20  R 2.3V 1.1A 8:65 9:70 10:x 11:70 12:64       (-45.5, -36.1) 363.0 deg
+   13.60 s  step  20  L 2.6V 1.5A 3:7 4:10 5:3 6:28 7:20           (-44.8, -33.4) 352.8 deg
+   13.60 s  step  20  R 2.7V 1.3A 8:7 9:5 10:x 11:7 12:4           (-44.8, -33.4) 352.8 deg
+   13.87 s  step  21  step 21 begin                                (-44.9, -33.1) 351.2 deg
+   13.87 s  step  22  step 22 begin                                (-44.9, -33.1) 351.2 deg
+   13.87 s  step  23  step 23 begin                                (-44.9, -33.1) 351.2 deg
+   13.90 s  step  23  L -0.8V 0.5A 3:-17 4:-23 5:-33 6:-29 7:-28   (-44.9, -33.1) 350.9 deg
+   13.90 s  step  23  R -0.8V 0.5A 8:-28 9:-25 10:x 11:-16 12:-20  (-44.9, -33.1) 350.9 deg
+   14.05 s  step  23  odomReset: BACK skipped  y would move -38.9 in (max 4.0 (-44.9, -33.3) 351.1 deg
+   14.20 s  step  23  L 0.0V 0.0A 3:0 4:0 5:0 6:0 7:0              (-44.9, -33.3) 351.1 deg
+   14.20 s  step  23  R 0.0V 0.0A 8:-8 9:0 10:x 11:0 12:0          (-44.9, -33.3) 351.1 deg
+   14.23 s  step  23  drop Level3: lift 1244 -> 866 deg (drop at 862) in 370  (-44.9, -33.3) 351.1 deg
+   14.26 s  step  23  odomReset: LEFT skipped  x would move -7.1 in (max 4.0) (-44.9, -33.3) 351.1 deg
+   14.26 s  step  23  odomReset: (-44.9  -33.1) -> (-44.9  -33.1)  left alone (-44.9, -33.3) 351.1 deg
+   14.26 s  step  24  step 24 begin                                (-44.9, -33.3) 351.1 deg
+   14.26 s  step  25  step 25 begin                                (-44.9, -33.3) 351.1 deg
+   14.50 s  step  25  L -1.6V 0.5A 3:-9 4:-16 5:-15 6:-17 7:-18    (-45.4, -34.1) 358.4 deg
+   14.50 s  step  25  R -7.1V 2.1A 8:-41 9:-49 10:x 11:-49 12:-49  (-45.4, -34.1) 358.4 deg
+   14.80 s  step  25  L -5.3V 1.8A 3:-63 4:-59 5:-45 6:-54 7:-82   (-47.0, -38.9) 369.9 deg
+   14.80 s  step  25  R -4.8V 1.4A 8:-113 9:-50 10:x 11:-64 12:-59 (-47.0, -38.9) 369.9 deg
+   15.10 s  step  25  L -7.0V 0.9A 3:-117 4:-117 5:-106 6:-115 7:-109 (-48.3, -46.9) 369.5 deg
+   15.10 s  step  25  R -9.7V 1.7A 8:-122 9:-122 10:x 11:-107 12:-120 (-48.3, -46.9) 369.5 deg
+   15.40 s  step  25  L 1.1V 1.0A 3:-27 4:-29 5:7 6:-6 7:-31       (-50.5, -58.5) 370.0 deg
+   15.40 s  step  25  R 0.1V 0.4A 8:-15 9:-12 10:x 11:-27 12:-3    (-50.5, -58.5) 370.0 deg
+   15.58 s  step  26  step 26 begin                                (-50.8, -59.9) 370.9 deg
+   15.58 s  step  27  step 27 begin                                (-50.8, -59.9) 370.9 deg
+   15.59 s  step  27  odomReset: BACK skipped  beam 10.8 deg off square to th (-50.9, -59.9) 370.8 deg
+   15.59 s  step  27  odomReset: LEFT skipped  beam 10.8 deg off square to th (-50.9, -59.9) 370.8 deg
+   15.59 s  step  27  odomReset: (-50.9  -59.9) -> (-50.9  -59.9)  left alone (-50.9, -59.9) 370.8 deg
+   15.59 s  step  28  step 28 begin                                (-50.9, -59.9) 370.8 deg
+   15.70 s  step  28  L -5.1V 2.2A 3:-12 4:-11 5:-13 6:-8 7:-30    (-50.6, -59.9) 368.3 deg
+   15.70 s  step  28  R 5.4V 2.7A 8:26 9:11 10:x 11:23 12:20       (-50.6, -59.9) 368.3 deg
+   16.00 s  step  28  L -5.4V 2.2A 3:-47 4:-12 5:-16 6:-9 7:-12    (-49.9, -60.0) 351.0 deg
+   16.00 s  step  28  R 6.5V 2.1A 8:34 9:37 10:x 11:28 12:31       (-49.9, -60.0) 351.0 deg
+   16.30 s  step  28  L -7.2V 2.2A 3:-59 4:-59 5:-57 6:-53 7:-61   (-48.1, -58.8) 318.9 deg
+   16.30 s  step  28  R 7.1V 2.1A 8:54 9:47 10:x 11:50 12:51       (-48.1, -58.8) 318.9 deg
+   16.60 s  step  28  L 2.6V 1.5A 3:44 4:41 5:18 6:19 7:10         (-44.5, -56.2) 272.4 deg
+   16.60 s  step  28  R -2.7V 0.6A 8:-42 9:-35 10:x 11:-39 12:-34  (-44.5, -56.2) 272.4 deg
+   16.90 s  step  28  L -1.3V 0.5A 3:-16 4:-19 5:-18 6:-17 7:-19   (-44.5, -56.0) 270.2 deg
+   16.90 s  step  28  R 1.3V 0.2A 8:7 9:20 10:x 11:14 12:18        (-44.5, -56.0) 270.2 deg
+   16.91 s  step  29  step 29 begin                                (-44.5, -56.0) 270.2 deg
+   16.91 s  step  30  step 30 begin                                (-44.5, -56.0) 270.2 deg
+   17.20 s  step  30  L 0.5V 0.0A 3:14 4:9 5:16 6:14 7:9           (-45.8, -55.7) 263.4 deg
+   17.20 s  step  30  R 7.5V 2.1A 8:55 9:50 10:x 11:45 12:49       (-45.8, -55.7) 263.4 deg
+   17.50 s  step  30  L 0.2V 0.0A 3:8 4:6 5:6 6:7 7:9              (-48.9, -54.7) 242.3 deg
+   17.50 s  step  30  R 8.0V 2.1A 8:65 9:66 10:x 11:69 12:66       (-48.9, -54.7) 242.3 deg
+   17.80 s  step  30  L 5.6V 1.9A 3:46 4:59 5:67 6:69 7:36         (-52.8, -56.0) 219.9 deg
+   17.80 s  step  30  R 5.3V 1.8A 8:50 9:33 10:x 11:30 12:43       (-52.8, -56.0) 219.9 deg
+   18.10 s  step  30  L -0.2V 0.9A 3:-12 4:11 5:6 6:-12 7:-13      (-55.8, -59.7) 222.8 deg
+   18.10 s  step  30  R -0.1V 0.7A 8:-6 9:5 10:x 11:-7 12:-13      (-55.8, -59.7) 222.8 deg
+   18.11 s  step  31  step 31 begin                                (-55.8, -59.7) 222.8 deg
+   18.11 s  step  32  step 32 begin                                (-55.8, -59.7) 222.8 deg
+   18.11 s  step  33  step 33 begin                                (-55.8, -59.7) 222.8 deg
+   18.11 s  step  34  step 34 begin                                (-55.8, -59.7) 222.8 deg
+   18.40 s  step  34  L -4.6V 1.8A 3:-63 4:-43 5:-57 6:-38 7:-37   (-55.0, -57.6) 212.2 deg
+   18.40 s  step  34  R -7.8V 1.6A 8:-43 9:-23 10:x 11:-116 12:-80 (-55.0, -57.6) 212.2 deg
+   18.70 s  step  34  L -6.4V 1.1A 3:-108 4:-59 5:-132 6:-98 7:-95 (-51.5, -50.8) 207.9 deg
+   18.70 s  step  34  R -7.6V 1.1A 8:-119 9:-118 10:x 11:-118 12:-77 (-51.5, -50.8) 207.9 deg
+   19.00 s  step  34  L 0.8V 0.9A 3:-12 4:-10 5:-14 6:-14 7:-14    (-48.1, -44.5) 209.3 deg
+   19.00 s  step  34  R 0.5V 0.9A 8:-11 9:-7 10:x 11:-13 12:-26    (-48.1, -44.5) 209.3 deg
+   19.06 s  step  35  step 35 begin                                (-48.1, -44.5) 209.8 deg
+   19.06 s  step  36  step 36 begin                                (-48.1, -44.5) 209.8 deg
+   19.07 s  step  36  odomReset: BACK skipped  beam 29.8 deg off square to th (-48.1, -44.5) 209.8 deg
+   19.07 s  step  36  odomReset: LEFT skipped  beam 29.8 deg off square to th (-48.1, -44.5) 209.8 deg
+   19.07 s  step  36  odomReset: (-48.1  -44.5) -> (-48.1  -44.5)  left alone (-48.1, -44.5) 209.8 deg
+   19.07 s  step  37  step 37 begin                                (-48.1, -44.5) 209.8 deg
+   19.30 s  step  37  L 7.3V 2.1A 3:59 4:59 5:66 6:71 7:71         (-48.2, -45.8) 228.6 deg
+   19.30 s  step  37  R -6.5V 2.1A 8:-30 9:-43 10:x 11:-39 12:-34  (-48.2, -45.8) 228.6 deg
+   19.60 s  step  37  L 7.9V 2.0A 3:74 4:74 5:74 6:80 7:83         (-49.3, -49.6) 289.2 deg
+   19.60 s  step  37  R -7.9V 2.1A 8:-75 9:-85 10:x 11:-85 12:-79  (-49.3, -49.6) 289.2 deg
+   19.90 s  step  37  L -6.0V 0.9A 3:-8 4:-58 5:-78 6:-83 7:-79    (-53.4, -52.4) 357.2 deg
+   19.90 s  step  37  R 3.7V 1.4A 8:42 9:0 10:x 11:0 12:50         (-53.4, -52.4) 357.2 deg
+   20.20 s  step  37  L 1.6V 0.9A 3:12 4:19 5:18 6:12 7:7          (-53.9, -52.7) 359.1 deg
+   20.20 s  step  37  R -1.6V 0.8A 8:-15 9:-8 10:x 11:-23 12:-14   (-53.9, -52.7) 359.1 deg
+   20.50 s  step  38  step 38 begin                                (-54.0, -52.6) 360.0 deg
+   20.50 s  step  39  step 39 begin                                (-54.0, -52.6) 360.0 deg
+   20.50 s  step  39  L 1.4V 0.7A 3:0 4:0 5:4 6:0 7:0              (-54.0, -52.6) 360.0 deg
+   20.50 s  step  39  R -1.5V 0.6A 8:0 9:0 10:x 11:0 12:0          (-54.0, -52.6) 360.0 deg
+   20.70 s  step  39  level Level4: lift -0 -> 1729 deg up to the stall in 25 (-54.4, -51.7) 366.0 deg
+   20.80 s  step  39  L 6.9V 1.9A 3:65 4:71 5:63 6:68 7:76         (-54.3, -50.4) 372.4 deg
+   20.80 s  step  39  R 6.9V 0.7A 8:120 9:102 10:x 11:73 12:99     (-54.3, -50.4) 372.4 deg
+   21.10 s  step  39  L 8.1V 1.4A 3:107 4:81 5:101 6:108 7:106     (-52.6, -43.1) 378.1 deg
+   21.10 s  step  39  R 5.6V 0.7A 8:80 9:84 10:x 11:82 12:87       (-52.6, -43.1) 378.1 deg
+   21.40 s  step  39  L 1.7V 1.8A 3:84 4:7 5:29 6:25 7:31          (-49.6, -33.9) 382.9 deg
+   21.40 s  step  39  R 1.8V 2.4A 8:25 9:51 10:x 11:61 12:34       (-49.6, -33.9) 382.9 deg
+   21.70 s  step  39  L 2.7V 1.7A 3:0 4:37 5:-4 6:-4 7:-2          (-49.3, -33.1) 381.4 deg
+   21.70 s  step  39  R 3.6V 1.6A 8:3 9:4 10:x 11:1 12:0           (-49.3, -33.1) 381.4 deg
+   21.91 s  step  40  step 40 begin                                (-49.1, -32.8) 381.0 deg

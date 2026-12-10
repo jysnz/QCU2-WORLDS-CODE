@@ -68,6 +68,13 @@ constexpr const char *DISTANCE_SENSOR_NAMES[3] = {"LEFT", "BACK", "CLAW"};
 // open. The page starts it too. Call once from initialize(); safe to repeat.
 void distanceStartReader();
 
+// The lost-reading watchdog (always on while the robot is enabled, see distance_diag.cpp watchEsp): a sensor
+// that was reading and then is lost for 1.5 s -- the ESP32 says it stopped, or no frames arrive -- makes the
+// brain send RESET to the ESP32, which restarts (about 1 s). The DISTANCE page's TEST RESET checks that path.
+// This writes one line into the run log saying it is on and which sensors it watches (only sensors that have
+// read since the last reset are watched, so an unplugged one never resets the ESP32 over and over).
+void distanceLogWatchdog();
+
 // A sensor's state (default the claw): G reading, O no target, F missing, S stale, B malformed, X link down.
 char distanceHealth(int sensor = DISTANCE_CLAW);
 
