@@ -1149,8 +1149,6 @@ class PlannerWindow(tk.Toplevel):
                       ("Save a copy as…", self.savePlanCopy, "Ctrl+Shift+S"),
                       ("Load plan…", self.loadPlan, "Ctrl+O"),
                       ("Edit autonomous.cpp function…", self.editAuto, ""),
-                      ("Rename auto path…", self.renameAutoDialog, ""),
-                      ("Delete auto path…", self.deleteAutoDialog, ""),
                       ("Export code", self.exportCode, "Ctrl+E"),
                       None,
                       ("Close", self.destroy, "")])
@@ -6412,103 +6410,6 @@ class PlannerWindow(tk.Toplevel):
         tk.Button(bar, text="Edit", command=choose).pack(side="left")
         tk.Button(bar, text="Cancel", command=win.destroy).pack(side="left", padx=(6, 0))
         lb.focus_set()
-
-    def _pickAuto(self, title, prompt, button, action):
-        """A list of the planner-written routes in autonomous.cpp; `action(name)` runs on the one
-        picked (double-click, Enter or the button). The window closes when action returns True."""
-        names = list_planner_functions()
-        if not names:
-            messagebox.showinfo(title, "No planner-written routes found in src/autonomous.cpp.",
-                                parent=self)
-            return
-        win = tk.Toplevel(self)
-        win.title(title)
-        win.transient(self)
-        win.grab_set()
-        tk.Label(win, text=prompt).pack(anchor="w", padx=8, pady=(8, 2))
-        lb = tk.Listbox(win, height=min(14, len(names)), width=36, bg=INPUT_BG, fg="#ddd",
-                        exportselection=False)
-        lb.pack(fill="both", expand=True, padx=8)
-        for n in names:
-            lb.insert("end", n + ("   (open now)" if n == self.editFunc else ""))
-        at = names.index(self.editFunc) if self.editFunc in names else 0
-        lb.selection_set(at)
-        lb.see(at)
-
-        def choose(_e=None):
-            sel = lb.curselection()
-            if sel and action(names[sel[0]], win):
-                win.destroy()
-
-        lb.bind("<Double-Button-1>", choose)
-        lb.bind("<Return>", choose)
-        bar = tk.Frame(win)
-        bar.pack(fill="x", padx=8, pady=8)
-        tk.Button(bar, text=button, command=choose).pack(side="left")
-        tk.Button(bar, text="Cancel", command=win.destroy).pack(side="left", padx=(6, 0))
-        lb.focus_set()
-
-    def renameAutoDialog(self):
-        """File menu: rename a route -- its function in autonomous.cpp, its declaration, its line
-        on the brain's AUTONS list and its tools/plans file all change together."""
-        self._pickAuto("Rename auto path", "Pick the route to rename:", "Rename…",
-                       self._renameAuto)
-
-    def _renameAuto(self, old, parent):
-        typed = simpledialog.askstring("Rename auto path", f"New name for {old}:",
-                                       initialvalue=old, parent=parent)
-        if not typed or not typed.strip():
-            return False
-        try:
-            new = rename_auto_function(old, typed)
-        except (OSError, ValueError) as err:
-            messagebox.showerror("Rename auto path", f"{old} was NOT renamed:\n\n{err}",
-                                 parent=parent)
-            return False
-        if self.editFunc == old:            # the open plan follows it: Ctrl+S saves into the new name
-            self.editFunc = new
-            if self.planName and os.path.splitext(self.planName)[0] == old:
-                self.planName = new + ".json"
-            elif self.planName and self.planName.startswith(old + "()"):
-                self.planName = f"{new}()  [autonomous.cpp]"
-            self._retitle()
-        self.brainStatus.config(text=f"renamed {old} → {new}", fg="#2ECC71")
-        messagebox.showinfo("Rename auto path",
-                            f"Renamed {old} to {new} in src/autonomous.cpp, "
-                            "include/autonomous.hpp, the AUTONS list (if it was on it) and "
-                            "tools/plans.\n\nBuild and upload to the robot for the brain to "
-                            "show the new name.", parent=parent)
-        return True
-
-    def deleteAutoDialog(self):
-        """File menu: delete a route -- its function, declaration, AUTONS list line and plan
-        file. Asks first; it can't be undone here (git still has it)."""
-        self._pickAuto("Delete auto path", "Pick the route to delete:", "Delete…",
-                       self._deleteAuto)
-
-    def _deleteAuto(self, name, parent):
-        if not messagebox.askyesno(
-                "Delete auto path",
-                f"Delete the route {name}?\n\nThis removes void {name}() from "
-                "src/autonomous.cpp, its declaration, its entry on the AUTONS list and its "
-                "tools/plans file. The planner can't undo it.", icon="warning", parent=parent):
-            return False
-        try:
-            removed = delete_auto_function(name)
-        except (OSError, ValueError) as err:
-            messagebox.showerror("Delete auto path", f"{name} was NOT deleted:\n\n{err}",
-                                 parent=parent)
-            return False
-        if self.editFunc == name:
-            # the blocks stay on screen, but Ctrl+S must not quietly bring the route back
-            self.editFunc = None
-            self.planName = None
-            self._retitle()
-            self._savedKey = None           # its blocks count as unsaved now
-        self.brainStatus.config(text=f"deleted route {name}", fg="#FF8C00")
-        messagebox.showinfo("Delete auto path", "Deleted:\n  " + "\n  ".join(removed),
-                            parent=parent)
-        return True
 
     def _openAuto(self, name):
         if not self.confirmDiscard():       # before reading: saving may rewrite this function

@@ -1310,12 +1310,7 @@ bool liftZeroHere() {
   return ok;
 }
 
-static std::atomic<bool> liftSwitchIgnored{false};
-
-void liftLimitSwitchIgnore(bool ignore) { liftSwitchIgnored = ignore; }
-
-bool updateLiftLimitSwitch(bool evenIfIgnored) {
-  if (liftSwitchIgnored && !evenIfIgnored) return false;
+bool updateLiftLimitSwitch() {
   static pros::Mutex switchMtx; // the watcher task and the drive loops both get here
   static bool zeroedOnPress = false;
   // The lift hits the switch while moving, then bounces or sinks a little. So the zero set on contact is
@@ -1416,7 +1411,7 @@ bool liftInClawPickupRange() {
 
 void homeLift(bool force, bool (*cancelled)()) {
   if (cancelled && cancelled()) return;
-  bool atHome = updateLiftLimitSwitch(true); // homing always uses the switch
+  bool atHome = updateLiftLimitSwitch();
   if (atHome) {
     lift.move_velocity(0);
     return;
@@ -1428,7 +1423,7 @@ void homeLift(bool force, bool (*cancelled)()) {
   lift.move_velocity(-HOME_RPM);
   const uint32_t start = pros::millis();
   while (pros::millis() - start < TIMEOUT_MS && !(cancelled && cancelled())) {
-    atHome = updateLiftLimitSwitch(true);
+    atHome = updateLiftLimitSwitch();
     if (atHome) break;
     pros::delay(10);
   }
@@ -1520,22 +1515,24 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
   static double targetHeading = 0.0;
   static bool headingLocked = false;
   const uint32_t BUTTON_DEBOUNCE_MS = 300;
-  bool wasClawPistonBtn = false, wasOrientBtn = false, wasArmBtn = false;
-  uint32_t lastClawPistonMs = 0, lastOrientMs = 0, lastArmMs = 0;
+  bool wasClawPistonBtn = false, wasOrientBtn = false;
+  uint32_t lastClawPistonMs = 0, lastOrientMs = 0;
   // DOWN toggles an inverted drivetrain: what was forward becomes backward. Starts normal every time.
   bool driveInverted = false, wasInvertBtn = false;
   uint32_t lastInvertMs = 0;
-  // Tapping R1 (the claw) also raises the lift, so it clears whatever the claw just took.
+  // Tapping B (the claw) also raises the lift, so it clears whatever the claw just took.
   bool nudgeActive = false;
   double nudgeTarget = 0.0;
+  uint32_t nudgeUntilMs = 0;
   // Auto-grab closes the claw and raises the lift when the sensor detects an object in pickup range.
   // The claw rests closed: piston ON opens it, OFF closes it on the object.
   const bool CLAW_AUTO_GRAB = true;
   ClawAutoGrab autoGrab;
   int autoGrabMm = -1; // the last calibrated sensor reading, shown on the controller
   // Raises the lift by ClawAutoGrab::RAISE_DEG from its current position.
-  auto raiseLift = [&](uint32_t) {
+  auto raiseLift = [&](uint32_t now) {
     nudgeTarget = std::max(0.0, liftPositionDeg()) + ClawAutoGrab::RAISE_DEG; // from a negative reading it is counted from 0
+    nudgeUntilMs = now + ClawAutoGrab::RAISE_TIMEOUT_MS;
     nudgeActive = true;
     liftTuningCancelTarget();
     lift.move_absolute(nudgeTarget, 200);
@@ -1544,12 +1541,7 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
   // Applies the lift tuner's START POSITION (if enabled) before the driver takes over.
   liftTuningBeginDriver();
   distanceStartReader(); // the claw auto-grab reads the distance sensor
-  // The bottom switch is used only for this homing; after it the lift stops at 0 by its encoder alone.
-  liftLimitSwitchIgnore(false);
-  // force: always drive down to the switch here. Without it, a lift already homed once since power-on
-  // (autonomous, a planner run, the switch touched once) skipped this and stayed wherever it was.
-  homeLift(true);
-  liftLimitSwitchIgnore(true);
+  homeLift();
 
   while (true) {
     if (takeDriverMenuRequest()) {
@@ -1560,11 +1552,8 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
       claw_arm.brake();
       nudgeActive = false;
       headingLocked = false;
-      liftLimitSwitchIgnore(false); // the menu's tools (planner, lift tuner) still use the switch
       driverMenuControl();
-      liftLimitSwitchIgnore(true);
-      wasClawPistonBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
-      wasArmBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);
+      wasClawPistonBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_B);
       wasOrientBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT);
       wasInvertBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_DOWN);
     }
@@ -1573,8 +1562,8 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
     bool intakeOut = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L2);  // L2 = outtake
     uint32_t nowMs = pros::millis();
 
-    bool liftForward = controller.get_digital(pros::E_CONTROLLER_DIGITAL_Y);   // Y = lift up
-    bool liftBackward = controller.get_digital(pros::E_CONTROLLER_DIGITAL_B);  // B = lift down
+    bool liftForward = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);   // R1 = lift forward
+    bool liftBackward = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);  // R2 = lift backward
     const bool liftInPickupRange = liftInClawPickupRange();
 
     // Show lift position on the controller while tuning LIFT_FORWARD_LIMIT.
@@ -1598,21 +1587,14 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
       printDriveDiag = !printDriveDiag;
     }
 
-    // R1 toggles the claw piston, R2 toggles the arm (stall up / stall down), RIGHT toggles the
-    // lift-arm orientation (edge-detected + debounced).
-    bool clawPistonHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
+    // B toggles the claw piston, RIGHT toggles the lift-arm orientation (edge-detected + debounced).
+    bool clawPistonHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_B);
     if (clawPistonHeld && !wasClawPistonBtn && nowMs - lastClawPistonMs >= BUTTON_DEBOUNCE_MS) {
       lastClawPistonMs = nowMs;
       toggleClawPiston();
       if (liftPositionDeg() <= CLAW_PICKUP_MAX_DEG) raiseLift(nowMs);
     }
     wasClawPistonBtn = clawPistonHeld;
-    bool armHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);
-    if (armHeld && !wasArmBtn && nowMs - lastArmMs >= BUTTON_DEBOUNCE_MS) {
-      lastArmMs = nowMs;
-      liftArmToggle(); // first tap: arm_stall_up; next: arm_stall_down; and so on
-    }
-    wasArmBtn = armHeld;
     if (CLAW_AUTO_GRAB) {
       bool busy = nudgeActive || liftTuningManualLiftBlocked();
       autoGrabMm = distanceReadRawMm(DISTANCE_CLAW); // raw: the filtered value lags
@@ -1679,16 +1661,13 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
       driveByHand(std::clamp(move + turn, -MAX_SPEED, MAX_SPEED), std::clamp(move - turn, -MAX_SPEED, MAX_SPEED));
     }
 
-    // Y raises the lift, B lowers it: full speed while held, no floor, slow-down or timeout in driver
-    // control (they stopped the lift partway). Let go and it holds where it is (brake HOLD).
+    // R1 raises the lift. R2 lowers it as far as 0 (or the bottom switch), never below.
     // Taking over by hand cancels a drive-to-level; with neither held, a level target keeps holding.
-    // While an angle combo that moves the lift is running (or Y/B are still held after it), the
+    // While an angle combo that moves the lift is running (or R1/R2 are still held after it), the
     // buttons are ignored; liftTuningStep() below drives the lift for the combo.
     if (liftTuningManualLiftBlocked()) {
       nudgeActive = false;
-      // Hands off while the combo is driving the lift: an angle step commands the motor only once,
-      // so stopping it here every tick kept the lift from ever reaching its angle.
-      if (!liftTuningDeviceBusy(LIFT_DEV_LIFT)) lift.move_velocity(0);
+      lift.move_velocity(0);
     } else if (liftForward) {
       nudgeActive = false; // taking over by hand cancels the claw-tap lift
       liftTuningCancelTarget();
@@ -1696,13 +1675,20 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
     } else if (liftBackward) {
       nudgeActive = false;
       liftTuningCancelTarget();
-      lift.move_velocity(-200);
+      const int downRpm = liftDownRpm(200);
+      if (downRpm > 0) {
+        lift.move_velocity(-downRpm);
+      } else {
+        stopLift();
+      }
     } else if (nudgeActive) {
-      // move_absolute() is already running and holds the lift there once it arrives; no timeout,
-      // so a slow (loaded) lift still gets all the way. Y or B takes over at any time.
-      if (std::fabs(liftPositionDeg() - nudgeTarget) < 3.0) nudgeActive = false;
+      // move_absolute() is already running; stop (and hold, brake HOLD) once it arrives or times out.
+      if (std::fabs(liftPositionDeg() - nudgeTarget) < 3.0 || (int32_t)(nowMs - nudgeUntilMs) >= 0) {
+        nudgeActive = false;
+        stopLift();
+      }
     } else if (!liftTuningTargetActive()) {
-      lift.move_velocity(0);
+      stopLift();
     }
 
     // Claw arm (port 19): hold X for forward, hold A for backward. Released = it holds (brake HOLD).
