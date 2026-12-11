@@ -1,7 +1,6 @@
 #pragma once
 
-// ─── Distance sensor check + calibration ─────────────────────────────────────
-// Open it from the driver menu (hold DPAD-LEFT when driver control starts, then tap DISTANCE).
+// The driver menu page is not part of the tournament build; this header keeps the sensor API only.
 //
 // The VL53L0X sensors are read by an ESP32, which sends their readings to the V5 brain over RS-485 on smart
 // port 2. This page listens on that port and tells you whether the chain works and what each sensor measures.
@@ -43,7 +42,6 @@
 // Saving into the code: "Save offsets to code" in the laptop window (tools/remote_touch.py) writes the offsets
 // the brain has now into DISTANCE_DEFAULT_OFFSETS_MM below. The code wins: once a program with different
 // DISTANCE_DEFAULT_OFFSETS_MM is uploaded, they replace whatever the SD card holds for those sensors.
-void distanceDiagControl();
 
 // Smart port the RS-485 transceiver is plugged into, the baud rate (must match the ESP32 sketch) and how
 // many VL53L0X are connected (1 to 3; set it to the sketch's SENSOR_COUNT).

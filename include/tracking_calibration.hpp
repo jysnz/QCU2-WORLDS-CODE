@@ -32,10 +32,3 @@ private:
     mutable std::uint32_t lastAt = 0;
     mutable int glitches = 0;
 };
-
-void trackingCalibrationInitialize(double previousVertical, double previousHorizontal);
-void trackingCalibrationOpen();
-void trackingCalibrationClose();
-void trackingCalibrationHandleLine(const char *line);
-// Returns true while a laptop trial owns the Odometry Setup controls.
-bool trackingCalibrationTick(bool brainDiagnosticActive);

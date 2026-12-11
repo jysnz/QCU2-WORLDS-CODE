@@ -1,16 +1,12 @@
 #include "main.h"
 #include "autonomous.hpp"
 #include "auton_select.hpp"
-#include "plan_runner.hpp"
-#include "driver_menu.hpp"
 #include "distance_diag.hpp"
 #include "imu_calibration.hpp"
 #include "fieldctl/fieldctl.hpp"
 #include "functions.hpp"
 #include "lift_tuning.hpp"
-#include "pid_tuner.hpp"
 #include "run_log.hpp"
-#include "path_planner.hpp"
 #include "lemlib/api.hpp"
 #include "motors.hpp"
 #include "pros/abstract_motor.hpp"
@@ -34,13 +30,7 @@
 // This is only the state at boot -- the VEXNET switch on the brain screen flips it live.
 const bool VEXNET_ENABLED = false;
 
-// true:  when driver control starts, open the driver menu straight away
-// false: start on the dashboard unless DPAD-LEFT is held
-constexpr bool START_IN_DRIVER_MENU = false;
-
-static std::atomic<bool> driverMenuRequested{false};
-
-static bool driverMenuAvailable() {
+static bool driverControlAllowed() {
     return !pros::competition::is_disabled() && !pros::competition::is_autonomous() && fieldctl::driverAllowed();
 }
 
@@ -70,11 +60,9 @@ constexpr double ROBOT_WIDTH = 13.25;
 constexpr double ROBOT_LENGTH = 17.25;
 constexpr double TRACK_WIDTH = 10.744;
 constexpr double DRIVE_RPM = 450;
-// Remote Touch writes the active and previous tracking wheel diameters here, in inches.
+// Tracking wheel diameters, in inches.
 constexpr float VERTICAL_WHEEL_DIAMETER = 2.1087315;
 constexpr float HORIZONTAL_WHEEL_DIAMETER = 2.0869565f;
-constexpr float PREVIOUS_VERTICAL_WHEEL_DIAMETER = 2.0931906f;
-constexpr float PREVIOUS_HORIZONTAL_WHEEL_DIAMETER = 2;
 // Tracking wheel distance from the tracking centre, in signed inches.
 constexpr float VERTICAL_WHEEL_OFFSET = 0.392;
 constexpr float HORIZONTAL_WHEEL_OFFSET = 3.587;
@@ -113,7 +101,6 @@ void initialize() {
     fieldctl::setVexnet(VEXNET_ENABLED);
     imuLoadSavedScale(); // the inertial scale the IMU CALIBRATION page saved, if any
     distanceStartReader();
-    driverMenuStartLink(); // the laptop window (tools/remote_touch.py) can connect from now on
 
     lift.set_brake_mode_all(pros::E_MOTOR_BRAKE_HOLD);
 
@@ -126,7 +113,6 @@ void initialize() {
     claw_arm.set_brake_mode(pros::E_MOTOR_BRAKE_HOLD);  // holds its position when Y / RIGHT are released
     liftTuningLoad();  // lift levels / start position / motor functions, as built into the code
     dashboard::showSplash("Calibrating IMU...", "Keep the robot still");
-    trackingCalibrationInitialize(PREVIOUS_VERTICAL_WHEEL_DIAMETER, PREVIOUS_HORIZONTAL_WHEEL_DIAMETER);
     chassis.calibrate();
 
     dashboard::ScreenConfig screen;
@@ -139,14 +125,8 @@ void initialize() {
         s.centerRight = {"MECHANISMS", mechanisms};
     };
     screen.readDistance = [](char (&codes)[4]) { distanceSensorHealth(codes); };
-    // The menu keeps screen ownership while any of its tools are open.
-    screen.screenBusy = [] { return driverMenuActive.load(); };
-    screen.driverMenuAvailable = [] {
-        const bool available = driverMenuAvailable();
-        if (!available) driverMenuRequested = false;
-        return available;
-    };
-    screen.onDriverMenuTap = [] { driverMenuRequested = true; };
+    // The dashboard offers the AUTONS picker and the distance codes during driver control only.
+    screen.driverMenuAvailable = driverControlAllowed;
     autonSelect::load(); // the routine saved on the SD card
     screen.autons = &autonSelect::choices();
     screen.selectedAuton = autonSelect::selected;
@@ -155,38 +135,12 @@ void initialize() {
 }
 
 void opcontrol() {
-    closeMotorMonitor();
     runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
-    driverMenuRequested = false;
-    trackingCalibrationClose();
     liftLimitSwitchIgnore(false); // back on until driver control has homed the lift
-    // Hold DPAD-LEFT when driver control starts to open the driver menu (PID TUNING / PATH PLANNER /
-    // LIFT TUNER / TEST MOTORS / MOTOR TEMPS -- see driver_menu.cpp). With nothing held the robot
-    // just drives. Tapping DRIVE in the menu also falls through to normal driving.
-    // A single instantaneous read here misses the press almost every time -- you can only start
-    // pressing it once you see/feel driver control begin -- so poll for a short window instead.
-    bool enterMenu = START_IN_DRIVER_MENU;
-    for (int i = 0; i < 15 && !enterMenu; i++) { // ~300ms at 20ms/tick
-        if (controller.get_digital(pros::E_CONTROLLER_DIGITAL_LEFT)) {
-            enterMenu = true;
-            break;
-        }
-        pros::delay(20);
-    }
-
     driverStartHomeLiftArm(); // waits for the signal, and tries again if it drops part way
-    if (enterMenu) {
-        driverMenuControl();
-        driverMenuRequested = false;
-    }
-    jawheadControl([] { return (driverMenuRequested.exchange(false) || motorMonitorLeaveRequested()) && driverMenuAvailable(); });
+    jawheadControl();
 }
 void autonomous() {
-    closeMotorMonitor();
-    planRunner::close(); // a planner run must not carry on into this
-    driverMenuRequested = false;
-    if (pros::competition::is_autonomous()) driverMenuActive = false;
-    trackingCalibrationClose();
     liftLimitSwitchIgnore(false); // driver control may have left it ignored
     // force: always to the switch. A lift zeroed earlier (driver control, where the switch is ignored after
     // the start) may have drifted; on the switch already, this only sets the zero and goes on.
@@ -198,11 +152,6 @@ void autonomous() {
 }
 
 void disabled() {
-    closeMotorMonitor();
-    planRunner::close(); // a planner run must not carry on into this
     runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
-    driverMenuRequested = false;
-    driverMenuActive = false;
-    trackingCalibrationClose();
     liftLimitSwitchIgnore(false);
 }

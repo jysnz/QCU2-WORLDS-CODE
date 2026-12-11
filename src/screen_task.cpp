@@ -123,8 +123,6 @@ void startScreenTask(ScreenConfig config) {
                     } else if (hit == PICKER_BACK) {
                         autonPickerOpen = false;
                     }
-                } else if (!forceRedraw && driverMenuAvailable && hitDriverMenu(touch.x, touch.y)) {
-                    cfg.onDriverMenuTap();
                 } else if (hitVexnetSwitch(touch.x, touch.y)) {
                     // VEXNET switch: on = robot waits disabled for the VEXNET gamemaster,
                     // off = normal driving (practice).

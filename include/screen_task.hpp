@@ -23,7 +23,6 @@ struct ScreenConfig {
     std::function<bool()> screenBusy = [] { return false; };
 
     std::function<bool()> driverMenuAvailable = [] { return false; };
-    std::function<void()> onDriverMenuTap = [] {};
 
     // Optional autonomous selector, shown while the driver menu is available (driver
     // control). selectAuton runs when a routine is tapped and returns whether the

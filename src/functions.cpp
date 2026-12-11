@@ -1,7 +1,6 @@
 #include "claw_auto.hpp"
 #include "run_log.hpp"
 #include "distance_diag.hpp"
-#include "driver_menu.hpp"
 #include "fieldctl/fieldctl.hpp"
 #include "functions.hpp"
 #include "lift_tuning.hpp"
@@ -1571,7 +1570,7 @@ bool clawArmRunAngle(double degrees, bool async, int timeoutMs, bool (*cancelled
 
 
 // ─── Operator control ────────────────────────────────────────────────────────
-void jawheadControl(bool (*takeDriverMenuRequest)()) {
+void jawheadControl() {
   // false = arcade: left stick Y drives forward/back, right stick X turns left/right.
   // true = tank (left stick -> left side, right stick -> right side), for testing each side.
   const bool kTankDrive = false;
@@ -1611,22 +1610,6 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
   liftLimitSwitchIgnore(true);
 
   while (true) {
-    if (takeDriverMenuRequest()) {
-      liftTuningResetDriverActions();
-      driveByHand(0, 0);
-      lift.brake();
-      intake2.brake();
-      claw_arm.brake();
-      nudgeActive = false;
-      headingLocked = false;
-      liftLimitSwitchIgnore(false); // the menu's tools (planner, lift tuner) still use the switch
-      driverMenuControl();
-      liftLimitSwitchIgnore(true);
-      wasClawPistonBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
-      wasArmBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT);
-      wasInvertBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_DOWN);
-    }
-
     bool intakeIn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L1);   // L1 = intake
     bool intakeOut = controller.get_digital(pros::E_CONTROLLER_DIGITAL_L2);  // L2 = outtake
     uint32_t nowMs = pros::millis();

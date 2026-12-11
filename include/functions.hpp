@@ -130,7 +130,7 @@ void liftLimitSwitchIgnore(bool ignore);
 // control, autonomous, the menu and the tools. Call it from initialize().
 void startLiftLimitSwitchWatcher();
 
-void jawheadControl(bool (*takeDriverMenuRequest)());
+void jawheadControl();
 
 void testAllMotorDirections();
 

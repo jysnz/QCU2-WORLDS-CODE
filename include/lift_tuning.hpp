@@ -234,15 +234,5 @@ void drop_Level5(bool async = false);  // level Level5, drop position
 void drop_Level6(bool async = false);  // level Level6, drop position
 void drop_Level7(bool async = false);  // level Level7, drop position
 // LIFT-COMBO-DECLS-END
-// -- On-robot lift tuner (tap BACK to return to the driver menu) --
-void liftTunerControl();
-// Feeds one "LT ..." line from the laptop tool to the tuner. Called by the driver menu's link reader.
-void liftTuningHandleLine(const char *line);
-// The same tuner opened on its INTAKE page: pick which combo plays when L1 / L2 is pressed or
-// released. Shares the laptop link with the lift tuner (the laptop tool's Intake tab).
-void intakeTunerControl();
-// True while the tuner owns the brain screen.
+// Always false in this build (the on-robot tuner screens are not included).
 extern bool liftTunerActive;
-// Called by the laptop link task: while the laptop window is open, sends it the live lift angle and the
-// settings even when no tuner screen is open (driver control, menu).
-void liftTuningSendTelemetry();
