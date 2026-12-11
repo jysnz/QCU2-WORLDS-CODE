@@ -67,7 +67,6 @@ GRID_X0, GRID_X1, GRID_Y0, ROW_H, GAP, COLS = 15, 465, 58, 37, 3, 3
 BACK = (396, 14, 468, 40)
 # The DISTANCE page (src/distance_diag.cpp): same rectangles as on the brain, so a click is the same tap.
 D_COUNTERS, D_CLAW = (196, 57, 339, 81), (345, 57, 466, 81)
-D_TEST_RESET = (286, 14, 388, 40)    # sends RESET to the ESP32 and checks it restarts (kTestReset)
 D_MINUS, D_PLUS = (12, 181, 40, 209), (116, 181, 144, 209)
 D_SET, D_OFFSET, D_DEFAULT = (150, 181, 212, 209), (220, 181, 380, 209), (388, 181, 466, 209)
 # its number pad for typing an offset (keys 0..11: 1 2 3 4 5 +/- / 6 7 8 9 0 DEL)
@@ -452,8 +451,6 @@ class Mirror(tk.Canvas):
         st = d["state"]
         state_col = GREEN if st == 5 else (ORANGE if st in (2, 4) else RED)
         self.header("DISTANCE", "VL53L0X on smart port 2", True)
-        self.rrect(*D_TEST_RESET, 6, BG)
-        self.text(D_TEST_RESET[0] + 10, D_TEST_RESET[1] + 6, "TEST RESET", ORANGE, 12)
         if d["pad"] is not None:
             self.distance_pad(d)
             self.footer(d["footer"], GREEN if d["is_note"] == 1 else 0xCCCCCC)
@@ -485,8 +482,6 @@ class Mirror(tk.Canvas):
         self.rrect(*D_DEFAULT, 6, AXIS)
         self.text((D_DEFAULT[0] + D_DEFAULT[2]) // 2, D_DEFAULT[1] + 8, "DEFAULT", GRAY if d["default"] else ORANGE, 12, "n")
         footer_col = {1: GREEN, 2: ORANGE}.get(d["is_note"], GRAY if st == 5 else state_col)
-        if d["is_note"] == 1 and d["footer"].startswith("FAIL"):
-            footer_col = RED
         self.footer(d["footer"], footer_col)
 
     def distance_pad(self, d):
