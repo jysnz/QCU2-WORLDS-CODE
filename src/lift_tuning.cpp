@@ -464,6 +464,14 @@ bool liftArmStallDown(bool (*cancelled)()) {
     return false;
 }
 
+bool liftArmToggle() {
+    mtx.take();
+    const bool goUp = !armIsUp;
+    startArmCombo(comboNamed(goUp ? ARM_UP_COMBO : ARM_DOWN_COMBO), goUp);
+    mtx.give();
+    return goUp;
+}
+
 static void goToLevel(int idx, uint32_t nowMs, bool toDrop = false) {
     idx = std::clamp(idx, 0, std::max(0, cfg.levelCount - 1));
     if (cfg.levelCount == 0) return;
@@ -587,7 +595,7 @@ static bool actHoldFired[LIFT_MAX_ACTIONS]; // HOLD: already fired during this p
 static bool intakeHeld[LIFT_MAX_INTAKE];    // intake button state last tick (press / release edges)
 static bool intakePageActive = false;       // the on-robot INTAKE TUNER screen is open (L1 / L2 are free there)
 static bool recording = false;              // the laptop is recording the controller: functions stay quiet
-static bool liftLock = false;               // an angle combo owns the lift until R1/R2 are released
+static bool liftLock = false;               // an angle combo owns the lift until the lift buttons are released
 static int liftLockButton = LIFT_BTN_NONE;
 
 static void resetActionState() {
@@ -695,9 +703,11 @@ void liftTuningStep() {
             fireCombo(f.combo, f.button, nowMs);
     }
 
-    // The lift lock lifts once the combo is done and R1 / R2 / the trigger button are all let go.
+    // The lift lock lifts once the combo is done and the lift buttons (Y / B in driver control, R1 / R2 in
+    // the on-robot tuner) and the trigger button are all let go.
     const bool liftStepEnding = slots[LIFT_DEV_LIFT].active && slots[LIFT_DEV_LIFT].mode != LIFT_RUN_CONTINUOUS;
     if (liftLock && !combo.active && !liftStepEnding &&
+        !controller.get_digital(pros::E_CONTROLLER_DIGITAL_Y) && !controller.get_digital(pros::E_CONTROLLER_DIGITAL_B) &&
         !controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1) && !controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2) &&
         !(liftLockButton > LIFT_BTN_NONE && controller.get_digital(kLiftButtons[liftLockButton])))
         liftLock = false;
@@ -770,8 +780,19 @@ void liftPlayCombo(const LiftStep *steps, int count, bool async) {
     guardContinuousLift();
 }
 
+// A plan's liftCombo block may stall the arm up or down by name: remember which, so Reset robot (and the
+// R2 toggle) know where the arm is. (Caller holds mtx.)
+static void noteArmCombo(int idx) {
+    if (idx < 0 || idx >= cfg.comboCount) return;
+    if (std::strcmp(cfg.combos[idx].name, ARM_UP_COMBO) == 0) armIsUp = true;
+    else if (std::strcmp(cfg.combos[idx].name, ARM_DOWN_COMBO) == 0) armIsUp = false;
+}
+
 void liftRunCombo(int idx, bool async) {
     if (async) {
+        mtx.take();
+        noteArmCombo(idx); // right away, so a reset straight after still sees it
+        mtx.give();
         pros::Task([idx] { liftRunCombo(idx, false); });
         return;
     }
@@ -780,6 +801,7 @@ void liftRunCombo(int idx, bool async) {
         mtx.give();
         return;
     }
+    noteArmCombo(idx);
     const LiftCombo combo = cfg.combos[idx];
     mtx.give();
     liftPlayCombo(combo.steps, combo.stepCount, false);

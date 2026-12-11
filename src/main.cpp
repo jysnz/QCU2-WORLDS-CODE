@@ -159,6 +159,7 @@ void opcontrol() {
     runlog::end("CANCELLED"); // autonomous was cut off while recording (no effect otherwise)
     driverMenuRequested = false;
     trackingCalibrationClose();
+    liftLimitSwitchIgnore(false); // back on until driver control has homed the lift
     // Hold DPAD-LEFT when driver control starts to open the driver menu (PID TUNING / PATH PLANNER /
     // LIFT TUNER / TEST MOTORS / MOTOR TEMPS -- see driver_menu.cpp). With nothing held the robot
     // just drives. Tapping DRIVE in the menu also falls through to normal driving.
@@ -186,6 +187,7 @@ void autonomous() {
     driverMenuRequested = false;
     if (pros::competition::is_autonomous()) driverMenuActive = false;
     trackingCalibrationClose();
+    liftLimitSwitchIgnore(false); // driver control may have left it ignored
     homeLift();
     runlog::begin("autonomous"); // recorded; sent to the laptop afterwards (tools/run_reports/)
     distanceLogWatchdog();       // the ESP32 is reset by itself if a sensor is lost mid-run: say what it watches
@@ -200,4 +202,5 @@ void disabled() {
     driverMenuRequested = false;
     driverMenuActive = false;
     trackingCalibrationClose();
+    liftLimitSwitchIgnore(false);
 }

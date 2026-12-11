@@ -116,7 +116,12 @@ bool clawArmRunAngle(double degrees, bool async, int timeoutMs, bool (*cancelled
 bool liftZeroHere();
 // Polls the bottom switch and returns whether it is held. Sets the encoder zero on each press, and again
 // where the lift comes to rest: on the switch, or just above it after bouncing off.
-bool updateLiftLimitSwitch();
+// While the switch is ignored (liftLimitSwitchIgnore) it does nothing and returns false, unless evenIfIgnored:
+// homeLift() always uses the switch.
+bool updateLiftLimitSwitch(bool evenIfIgnored = false);
+// Driver control ignores the bottom switch once its start-of-driver homing is done: the lift then stops at
+// 0 by its encoder only. Turned back off for the driver menu, autonomous and disabled.
+void liftLimitSwitchIgnore(bool ignore);
 // Starts a task (once) that checks the switch every 5 ms, so a tap zeroes the lift in every mode: driver
 // control, autonomous, the menu and the tools. Call it from initialize().
 void startLiftLimitSwitchWatcher();
