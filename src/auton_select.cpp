@@ -22,6 +22,7 @@ struct Routine {
 // To offer another routine, add a line here (its function is declared in autonomous.hpp).
 // The first one is the default when nothing has been saved.
 const Routine kRoutines[] = {
+    {"auto_30sec_auto", "auto_30sec_auto", "", auto_30sec_auto},
     {"new_route_copy_real", "NEW ROUTE COPY REAL", "full routine", new_route_copy_real},
     {"new_route", "NEW ROUTE", "short auto", new_route},
     {"finalllllllllllllllll", "FINAL", "full routine", finalllllllllllllllll},
