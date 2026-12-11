@@ -14,6 +14,7 @@
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
 #include "run_log.hpp"
+#include "distance_diag.hpp"
 #include "robot_health.hpp"
 #include <algorithm>
 #include <atomic>
@@ -223,6 +224,7 @@ void workerTask(void *) {
         int first = req < 0 ? 0 : req, last = req < 0 ? (int)plan.size() - 1 : std::min(req, (int)plan.size() - 1);
         bool cancelled = false;
         runlog::begin(req < 0 ? "plan" : "step"); // recorded; sent to the laptop when the run ends
+        distanceLogWatchdog();
         for (int i = first; i <= last && i < (int)plan.size(); i++) {
             if (cancelRun || workerExit) { cancelled = true; break; }
             curBlock = i;
