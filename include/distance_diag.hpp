@@ -48,6 +48,10 @@ void distanceDiagControl();
 // Smart port the RS-485 transceiver is plugged into, the baud rate (must match the ESP32 sketch) and how
 // many VL53L0X are connected (1 to 3; set it to the sketch's SENSOR_COUNT).
 constexpr int DISTANCE_PORT = 2;
+// false: the program never touches the ESP32 port (no serial set-up, no RESETs), and every sensor reads
+// "no target" -- so the claw auto-grab never fires. A test for radio drop-outs: if they stop with this
+// off, the ESP32 / RS-485 board is disturbing the brain (power it separately, check its wiring and ground).
+constexpr bool DISTANCE_ENABLED = true;
 constexpr int DISTANCE_BAUD = 115200;
 constexpr int DISTANCE_SENSOR_COUNT = 3;
 

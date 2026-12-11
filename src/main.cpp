@@ -174,7 +174,7 @@ void opcontrol() {
         pros::delay(20);
     }
 
-    homeLiftArm();
+    driverStartHomeLiftArm(); // waits for the signal, and tries again if it drops part way
     if (enterMenu) {
         driverMenuControl();
         driverMenuRequested = false;
@@ -188,7 +188,9 @@ void autonomous() {
     if (pros::competition::is_autonomous()) driverMenuActive = false;
     trackingCalibrationClose();
     liftLimitSwitchIgnore(false); // driver control may have left it ignored
-    homeLift();
+    // force: always to the switch. A lift zeroed earlier (driver control, where the switch is ignored after
+    // the start) may have drifted; on the switch already, this only sets the zero and goes on.
+    homeLift(true);
     runlog::begin("autonomous"); // recorded; sent to the laptop afterwards (tools/run_reports/)
     distanceLogWatchdog();       // the ESP32 is reset by itself if a sensor is lost mid-run: say what it watches
     runAutonomous();

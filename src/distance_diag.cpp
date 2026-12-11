@@ -631,7 +631,7 @@ void distanceLogWatchdog() {
 }
 
 void distanceStartReader() {
-    if (readerStarted) return;
+    if (!DISTANCE_ENABLED || readerStarted) return;
     readerStarted = true;
     loadOffsets();
     static pros::Task reader(readerTask, nullptr, "distance link");

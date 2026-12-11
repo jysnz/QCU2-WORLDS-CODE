@@ -102,10 +102,14 @@ void driveByHand(int left, int right);
 // A stick reading this close to centre counts as released (a resting stick often reads 1 to 3).
 constexpr int DRIVE_STICK_DEADBAND = 5;
 
-// Lowers the lift to the limit switch. Force repeats homing for a planner reset.
-void homeLift(bool force = false, bool (*cancelled)() = nullptr);
-// Moves the arm motor in its positive direction and zeroes it at the end stop.
-void homeLiftArm(bool (*cancelled)() = nullptr, bool allowAutonomous = false);
+// Lowers the lift to the limit switch. Force repeats homing for a planner reset. True once homed.
+bool homeLift(bool force = false, bool (*cancelled)() = nullptr);
+// Moves the arm motor in its positive direction and zeroes it at the end stop. True once homed.
+bool homeLiftArm(bool (*cancelled)() = nullptr, bool allowAutonomous = false);
+// Driver-control start: home the lift arm / the lift. Each waits until the robot may move (signal
+// up, enabled) and tries again if the signal drops part way, instead of skipping the homing.
+bool driverStartHomeLiftArm();
+bool driverStartHomeLift();
 bool liftIsHomed();
 // Turns the claw arm to `degrees` of motor rotation away from its home end stop (0 = on the stop; below 0
 // counts as 0). It homes the arm first if that has not happened since the program started, and waits out a

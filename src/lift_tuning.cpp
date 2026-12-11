@@ -391,6 +391,10 @@ static constexpr uint32_t ARM_UP_DELAY_MS = 300; // going to Level5-7: the lift 
 static std::atomic<uint32_t> armRun{0};  // the arm combo playing now: starting another stops the one before
 static std::atomic<int> armPlaying{0};   // arm combos still running on their own task
 static std::atomic<bool> armIsUp{false}; // the last arm combo started was the stall up
+// Where the arm is as far as is known, for Reset robot and the R2 toggle only. Also set by a plan's liftCombo
+// block and by R2, which must NOT change armIsUp: armIsUp makes the next level move stall the arm down (and
+// wait for it), which plans that play the arm combos themselves do not expect.
+static std::atomic<bool> armPosUp{false};
 
 static void serviceSlots(uint32_t nowMs);
 
@@ -413,6 +417,7 @@ static void startArmCombo(int idx, bool up, uint32_t delayMs = 0) {
     if (idx < 0 || idx >= cfg.comboCount || cfg.combos[idx].stepCount == 0) return;
     const uint32_t run = ++armRun;
     armIsUp = up;
+    armPosUp = up;
     auto cb = std::make_shared<LiftCombo>(cfg.combos[idx]);
     armPlaying++;
     pros::Task([cb, run, delayMs] {
@@ -450,7 +455,7 @@ static bool waitArm(uint32_t timeoutMs, bool (*cancelled)() = nullptr) {
     return true;
 }
 
-bool liftArmIsUp() { return armIsUp; }
+bool liftArmIsUp() { return armPosUp; }
 
 bool liftArmStallDown(bool (*cancelled)()) {
     mtx.take();
@@ -466,8 +471,11 @@ bool liftArmStallDown(bool (*cancelled)()) {
 
 bool liftArmToggle() {
     mtx.take();
-    const bool goUp = !armIsUp;
+    const bool goUp = !armPosUp;
+    const bool levelArmUp = armIsUp; // the level moves keep their own idea of the arm
     startArmCombo(comboNamed(goUp ? ARM_UP_COMBO : ARM_DOWN_COMBO), goUp);
+    armIsUp = levelArmUp;
+    armPosUp = goUp;
     mtx.give();
     return goUp;
 }
@@ -784,8 +792,8 @@ void liftPlayCombo(const LiftStep *steps, int count, bool async) {
 // R2 toggle) know where the arm is. (Caller holds mtx.)
 static void noteArmCombo(int idx) {
     if (idx < 0 || idx >= cfg.comboCount) return;
-    if (std::strcmp(cfg.combos[idx].name, ARM_UP_COMBO) == 0) armIsUp = true;
-    else if (std::strcmp(cfg.combos[idx].name, ARM_DOWN_COMBO) == 0) armIsUp = false;
+    if (std::strcmp(cfg.combos[idx].name, ARM_UP_COMBO) == 0) armPosUp = true;
+    else if (std::strcmp(cfg.combos[idx].name, ARM_DOWN_COMBO) == 0) armPosUp = false;
 }
 
 void liftRunCombo(int idx, bool async) {

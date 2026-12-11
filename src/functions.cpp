@@ -961,7 +961,13 @@ bool goToPin(float x, float y, int level, int timeoutMs, int maxSpeed, bool forw
   // Without the sensor (useIR false, or a backward approach) there is nothing to tell whether the pin is
   // there: always close and lift. (This used to need the 3 in too, so a robot that stopped a little short --
   // pushing the pin, out of time -- left the claw open and the lift down, and the routine carried on.)
-  if (sensing && !detected && distance > offset && off > 3.0f) {
+  // A sensor that is not answering (ESP32 link down or restarting, sensor fault) reads "no target" all the
+  // time: that is no proof the pin is missing. Then it closes and lifts as it does without the sensor.
+  char health[4];
+  distanceSensorHealth(health);
+  const bool sensorLive = health[DISTANCE_CLAW] == 'G' || health[DISTANCE_CLAW] == 'O';
+  if (sensing && !sensorLive) runlog::event("pin sensor not answering (%c): closing without it", health[DISTANCE_CLAW]);
+  if (sensing && sensorLive && !detected && distance > offset && off > 3.0f) {
     runlog::event("pin missed: %.1f in from the end point", off);
     return false;
   }
@@ -1311,13 +1317,19 @@ bool liftZeroHere() {
 }
 
 static std::atomic<bool> liftSwitchIgnored{false};
+// Set when the switch is turned back on. While it was ignored, a press and release went unseen, so a lift
+// resting on the switch now still counted as "already zeroed on this press" and kept a drifted zero.
+static std::atomic<bool> liftSwitchRezero{false};
 
-void liftLimitSwitchIgnore(bool ignore) { liftSwitchIgnored = ignore; }
+void liftLimitSwitchIgnore(bool ignore) {
+  if (liftSwitchIgnored.exchange(ignore) && !ignore) liftSwitchRezero = true;
+}
 
 bool updateLiftLimitSwitch(bool evenIfIgnored) {
   if (liftSwitchIgnored && !evenIfIgnored) return false;
   static pros::Mutex switchMtx; // the watcher task and the drive loops both get here
   static bool zeroedOnPress = false;
+  if (liftSwitchRezero.exchange(false)) zeroedOnPress = false; // the next reading of a press zeroes again
   // The lift hits the switch while moving, then bounces or sinks a little. So the zero set on contact is
   // only a first one: it is set again once the lift is still.
   const double STILL_BAND_DEG = 0.3;  // moving less than this...
@@ -1414,35 +1426,51 @@ bool liftInClawPickupRange() {
   return angle >= LIFT_FLOOR_DEG - CLAW_PICKUP_BELOW_ZERO_DEG && angle <= CLAW_PICKUP_MAX_DEG;
 }
 
-void homeLift(bool force, bool (*cancelled)()) {
-  if (cancelled && cancelled()) return;
+// Set by homeLift() / homeLiftArm(): the last try was cut off (cancelled, or the task paused by a
+// lost signal) rather than failing on its own.
+static bool homingInterrupted = false;
+
+bool homeLift(bool force, bool (*cancelled)()) {
+  homingInterrupted = true;
+  if (cancelled && cancelled()) return false;
+  homingInterrupted = false;
   bool atHome = updateLiftLimitSwitch(true); // homing always uses the switch
   if (atHome) {
     lift.move_velocity(0);
-    return;
+    return liftHomed;
   }
-  if (liftHomed && !force) return;
+  if (liftHomed && !force) return true;
   const int HOME_RPM = 100;
   const uint32_t TIMEOUT_MS = 4000;
+  const uint32_t PAUSED_MS = 250; // a gap this long between checks = the task was paused (signal lost)
   controller.print(1, 0, "Homing lift...  ");
   lift.move_velocity(-HOME_RPM);
   const uint32_t start = pros::millis();
-  while (pros::millis() - start < TIMEOUT_MS && !(cancelled && cancelled())) {
+  uint32_t last = start;
+  bool interrupted = false;
+  while (pros::millis() - start < TIMEOUT_MS) {
+    if ((cancelled && cancelled()) || pros::millis() - last > PAUSED_MS) {
+      interrupted = true; // the motors were stopped meanwhile: this try doesn't count
+      break;
+    }
+    last = pros::millis();
     atHome = updateLiftLimitSwitch(true);
     if (atHome) break;
     pros::delay(10);
   }
   lift.move_velocity(0);
   // The switch set 0 while the lift was still moving down: bring back whatever it travelled past that.
-  const bool homed = atHome && liftHomed;
+  homingInterrupted = interrupted;
+  const bool homed = atHome && liftHomed && !interrupted;
   if (homed) lift.move_absolute(LIFT_FLOOR_DEG, 60);
-  controller.rumble(homed ? "." : "--");
+  if (!interrupted) controller.rumble(homed ? "." : "--");
+  return homed;
 }
 
 // True once homeLiftArm() has zeroed the claw arm on its end stop, so its angles mean something.
 static std::atomic<bool> clawArmHomed{false};
 
-void homeLiftArm(bool (*cancelled)(), bool allowAutonomous) {
+bool homeLiftArm(bool (*cancelled)(), bool allowAutonomous) {
   constexpr int HOME_MV = 3000;
   constexpr double STALL_RPM = 2.0;
   constexpr uint32_t STARTUP_MS = 200, STALL_MS = 150, TIMEOUT_MS = 2500, SAMPLE_MS = 10;
@@ -1452,15 +1480,23 @@ void homeLiftArm(bool (*cancelled)(), bool allowAutonomous) {
         (fieldctl::engaged() ? fieldctl::autonomousAllowed() : pros::competition::is_autonomous());
     return !pros::competition::is_disabled() && (driver || autonomous) && !(cancelled && cancelled());
   };
-  if (!canHome() || !std::isfinite(claw_arm.get_actual_velocity())) return;
+  homingInterrupted = true;
+  if (!canHome()) return false;
+  homingInterrupted = false;
+  if (!std::isfinite(claw_arm.get_actual_velocity())) return false;
 
   controller.print(1, 0, "Homing lift arm");
-  if (claw_arm.move_voltage(HOME_MV) != 1) return;
+  if (claw_arm.move_voltage(HOME_MV) != 1) return false;
   const uint32_t start = pros::millis();
-  uint32_t stillSince = start;
+  uint32_t stillSince = start, last = start;
   bool stalled = false;
-  while (pros::millis() - start < TIMEOUT_MS && canHome()) {
+  while (pros::millis() - start < TIMEOUT_MS) {
     const uint32_t now = pros::millis();
+    if (!canHome() || now - last > 250) { // not allowed, or the task was paused (signal lost): try again later
+      homingInterrupted = true;
+      break;
+    }
+    last = now;
     const double velocity = claw_arm.get_actual_velocity();
     if (!std::isfinite(velocity)) break;
     if (now - start < STARTUP_MS || std::fabs(velocity) > STALL_RPM) stillSince = now;
@@ -1473,7 +1509,37 @@ void homeLiftArm(bool (*cancelled)(), bool allowAutonomous) {
   const bool stopped = claw_arm.brake() == 1;
   const bool homed = stalled && stopped && canHome() && claw_arm.tare_position() == 1;
   if (homed) clawArmHomed = true;
-  controller.rumble(homed ? "." : "--");
+  if (!homingInterrupted) controller.rumble(homed ? "." : "--");
+  return homed;
+}
+
+// ─── Driver-control start ────────────────────────────────────────────────────
+static bool driverMayMove() {
+  return !pros::competition::is_disabled() && !pros::competition::is_autonomous() && fieldctl::driverAllowed();
+}
+
+// Runs `home` once the robot may move, and again if the signal drops part way (up to `tries` times).
+static bool homeWhenAllowed(bool (*home)(), const char *what, int tries = 5) {
+  for (int i = 0; i < tries; i++) {
+    bool told = false;
+    while (!driverMayMove()) { // no signal / disabled: wait instead of skipping the homing
+      if (!told) controller.print(1, 0, "Wait signal...  ");
+      told = true;
+      pros::delay(20);
+    }
+    if (home()) return true;
+    if (!homingInterrupted) break; // it ran with the signal up and still failed (blocked): don't keep pushing
+  }
+  runlog::event("%s did not home at driver start", what);
+  return false;
+}
+
+bool driverStartHomeLiftArm() {
+  return homeWhenAllowed([] { return homeLiftArm([] { return !driverMayMove(); }); }, "lift arm");
+}
+
+bool driverStartHomeLift() {
+  return homeWhenAllowed([] { return homeLift(true, [] { return !driverMayMove(); }); }, "lift");
 }
 
 bool clawArmRunAngle(double degrees, bool async, int timeoutMs, bool (*cancelled)()) {
@@ -1546,9 +1612,9 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
   distanceStartReader(); // the claw auto-grab reads the distance sensor
   // The bottom switch is used only for this homing; after it the lift stops at 0 by its encoder alone.
   liftLimitSwitchIgnore(false);
-  // force: always drive down to the switch here. Without it, a lift already homed once since power-on
-  // (autonomous, a planner run, the switch touched once) skipped this and stayed wherever it was.
-  homeLift(true);
+  // Always drives down to the switch here (a lift homed once before still comes home), waits for the
+  // signal first and tries again if the signal drops part way.
+  driverStartHomeLift();
   liftLimitSwitchIgnore(true);
 
   while (true) {
