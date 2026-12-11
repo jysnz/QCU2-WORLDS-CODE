@@ -50,9 +50,6 @@
 //            finished, or, if the previous step is async, from when it started
 //
 // Edit it three ways:
-//   * Hold DPAD-LEFT when driver control starts to open the driver menu, then
-//     tap LIFT TUNER -> the on-robot LIFT TUNER (brain screen + controller, see
-//     liftTunerControl()). Tap BACK in the top-right corner to return to the menu.
 //   * python tools/lift_tuner.py with the brain plugged in over USB -> the
 //     laptop UI (same numbers, much easier to edit).
 //   * Edit the defaults between the LIFT-TUNING markers in src/lift_tuning.cpp
