@@ -54,7 +54,7 @@ pros::MotorGroup lift({14, -18}, pros::MotorGears::green);
 pros::Motor claw_arm(19);  // Y = forward, RIGHT = backward (see jawheadControl)
 
 // ADI devices on the Brain.
-pros::adi::Pneumatics lift_arm_orientation('A', false);  // RIGHT toggles it
+pros::adi::Pneumatics lift_arm_orientation('A', false);  // no driver button now (RIGHT moves the arm); the lift tuner still toggles it
 pros::adi::Pneumatics claw_piston('C', false);
 pros::adi::DigitalIn lift_limit_switch('D');
 

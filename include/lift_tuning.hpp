@@ -205,7 +205,7 @@ void liftHomeAsync(bool (*cancelled)() = nullptr);
 bool liftArmIsUp();
 // Plays "arm_stall_d" and waits for it (8 s at most). False when there is no such combo, or it was cancelled.
 bool liftArmStallDown(bool (*cancelled)() = nullptr);
-// Driver control (R2): starts "armstall_up" if the arm is down, "arm_stall_d" if it is up, and returns
+// Driver control (RIGHT): starts "armstall_up" if the arm is down, "arm_stall_d" if it is up, and returns
 // right away. Returns true when it is now going up. The first tap after power-on goes up.
 bool liftArmToggle();
 // Drives to the current level's drop position with the claw closed, and opens it only once the lift

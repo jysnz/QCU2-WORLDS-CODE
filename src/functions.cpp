@@ -1586,26 +1586,19 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
   static double targetHeading = 0.0;
   static bool headingLocked = false;
   const uint32_t BUTTON_DEBOUNCE_MS = 300;
-  bool wasClawPistonBtn = false, wasOrientBtn = false, wasArmBtn = false;
-  uint32_t lastClawPistonMs = 0, lastOrientMs = 0, lastArmMs = 0;
+  bool wasClawPistonBtn = false, wasArmBtn = false;
+  uint32_t lastClawPistonMs = 0, lastArmMs = 0;
   // DOWN toggles an inverted drivetrain: what was forward becomes backward. Starts normal every time.
   bool driveInverted = false, wasInvertBtn = false;
   uint32_t lastInvertMs = 0;
-  // Tapping R1 (the claw) also raises the lift, so it clears whatever the claw just took.
+  // (Set by nothing now: the claw no longer raises the lift in driver control.)
   bool nudgeActive = false;
   double nudgeTarget = 0.0;
-  // Auto-grab closes the claw and raises the lift when the sensor detects an object in pickup range.
+  // Auto-grab closes the claw (the lift stays put) when the sensor detects an object in pickup range.
   // The claw rests closed: piston ON opens it, OFF closes it on the object.
   const bool CLAW_AUTO_GRAB = true;
   ClawAutoGrab autoGrab;
   int autoGrabMm = -1; // the last calibrated sensor reading, shown on the controller
-  // Raises the lift by ClawAutoGrab::RAISE_DEG from its current position.
-  auto raiseLift = [&](uint32_t) {
-    nudgeTarget = std::max(0.0, liftPositionDeg()) + ClawAutoGrab::RAISE_DEG; // from a negative reading it is counted from 0
-    nudgeActive = true;
-    liftTuningCancelTarget();
-    lift.move_absolute(nudgeTarget, 200);
-  };
 
   // Applies the lift tuner's START POSITION (if enabled) before the driver takes over.
   liftTuningBeginDriver();
@@ -1630,8 +1623,7 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
       driverMenuControl();
       liftLimitSwitchIgnore(true);
       wasClawPistonBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
-      wasArmBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);
-      wasOrientBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT);
+      wasArmBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT);
       wasInvertBtn = controller.get_digital(pros::E_CONTROLLER_DIGITAL_DOWN);
     }
 
@@ -1664,16 +1656,14 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
       printDriveDiag = !printDriveDiag;
     }
 
-    // R1 toggles the claw piston, R2 toggles the arm (stall up / stall down), RIGHT toggles the
-    // lift-arm orientation (edge-detected + debounced).
+    // R1 toggles the claw piston, RIGHT toggles the arm (stall up / stall down) (edge-detected + debounced).
     bool clawPistonHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R1);
     if (clawPistonHeld && !wasClawPistonBtn && nowMs - lastClawPistonMs >= BUTTON_DEBOUNCE_MS) {
       lastClawPistonMs = nowMs;
-      toggleClawPiston();
-      if (liftPositionDeg() <= CLAW_PICKUP_MAX_DEG) raiseLift(nowMs);
+      toggleClawPiston(); // the claw only: the lift stays where it is
     }
     wasClawPistonBtn = clawPistonHeld;
-    bool armHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_R2);
+    bool armHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT);
     if (armHeld && !wasArmBtn && nowMs - lastArmMs >= BUTTON_DEBOUNCE_MS) {
       lastArmMs = nowMs;
       liftArmToggle(); // first tap: arm_stall_up; next: arm_stall_down; and so on
@@ -1683,17 +1673,10 @@ void jawheadControl(bool (*takeDriverMenuRequest)()) {
       bool busy = nudgeActive || liftTuningManualLiftBlocked();
       autoGrabMm = distanceReadRawMm(DISTANCE_CLAW); // raw: the filtered value lags
       if (autoGrab.update(autoGrabMm, liftInPickupRange, !clawPistonExtended(), busy, nowMs)) {
-        setClawPiston(false); // OFF = close on the object
-        raiseLift(nowMs);
+        setClawPiston(false); // OFF = close on the object (the lift stays where it is)
         controller.rumble(".");
       }
     }
-    bool orientHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT);
-    if (orientHeld && !wasOrientBtn && nowMs - lastOrientMs >= BUTTON_DEBOUNCE_MS) {
-      lastOrientMs = nowMs;
-      toggleLiftArmOrientation();
-    }
-    wasOrientBtn = orientHeld;
     bool invertHeld = controller.get_digital(pros::E_CONTROLLER_DIGITAL_DOWN);
     if (invertHeld && !wasInvertBtn && nowMs - lastInvertMs >= BUTTON_DEBOUNCE_MS) {
       lastInvertMs = nowMs;

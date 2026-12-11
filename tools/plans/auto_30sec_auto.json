@@ -117,6 +117,9 @@
       "decelSteps": 1
     },
     {
+      "kind": "waitUntilDone"
+    },
+    {
       "kind": "liftToLevel",
       "level": "Level2",
       "position": "DROP",
